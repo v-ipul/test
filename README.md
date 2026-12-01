@@ -47,6 +47,11 @@ I fixed the access manually in INT, so please also pull the updated permission s
 
 Thanks!"
 
+----------
+
+
+Adding the permission sets as another commit, together with DocumentChecklistItem.BKU_Loan_Inquiry__c, should fix it. If it deploys successfully, we won't need the manual step for production.
+
 Dependency: the Loan Inquiry object BKU_Loan_Inquiry__c (SFWB-71) must already be in INT.
 
 Manual steps: none.
