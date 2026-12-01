@@ -32,6 +32,21 @@ FlexiPage: [WB Loan Inquiry Record Page API name]
 PermissionSet: BKU_WB_RM and BKU_WB_CPO (access to Document Checklist Item and the new field)
 Layout: DocumentChecklistItem-[layout name] (only if the field was added to it)
 
+
+
+Hi team, for SFWB-95 going to production, please make sure the permission sets include field-level security for the new field. In INT, the field was deployed without edit access, so the custom New button couldn't pre-fill it.
+
+Please include:
+
+CustomField: DocumentChecklistItem.BKU_Loan_Inquiry__c
+PermissionSet: BKU_WB_RM and BKU_WB_CPO, with Read and Edit on DocumentChecklistItem.BKU_Loan_Inquiry__c
+
+Please commit the permission sets together with the field in the same Copado commit. Field permissions are only included when the field is part of the same retrieve or commit.
+
+I fixed the access manually in INT, so please also pull the updated permission sets into the feature branch, so INT, staging and production all match.
+
+Thanks!"
+
 Dependency: the Loan Inquiry object BKU_Loan_Inquiry__c (SFWB-71) must already be in INT.
 
 Manual steps: none.
