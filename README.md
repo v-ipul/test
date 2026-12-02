@@ -57,3 +57,16 @@ Dependency: the Loan Inquiry object BKU_Loan_Inquiry__c (SFWB-71) must already b
 Manual steps: none.
 
 Thanks!"
+
+Hi Juan, thanks for adding the manual step. That's correct: DocumentChecklistItem.BKU_Loan_Inquiry__c was created in SFWB-95, and Mahesh's story references it.
+
+For story 95, the manual step should be:
+
+Grant Read and Edit on DocumentChecklistItem.BKU_Loan_Inquiry__c to the System Administrator and System Administrator - Integrations profiles.
+
+For the production release, please keep the same order:
+
+SFWB-95 first: the field, the permission sets with field access, and this manual step for the admin profiles.
+Then Mahesh's story: the Apex classes, the LWC, and the Apex access in the permission sets.
+
+That way the test class can query the field when Mahesh's story is validated. I can check the field access in INT once it's deployed. Thanks!
