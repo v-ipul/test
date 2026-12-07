@@ -25,7 +25,7 @@ export default class DocumentUploadModal extends LightningModal {
     anyUploaded = false;
     closedByButton = false;
 
-    acceptedFormats = ['.pdf', '.jpg', '.jpeg', '.png', '.tif', '.tiff'];
+    acceptedFormats = '.pdf,.jpg,.jpeg,.png,.tif,.tiff';
 
     connectedCallback() {
         this.loadContext();
