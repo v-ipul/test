@@ -27,3 +27,11 @@ async handleUploadClick(event) {
         }
     }
 }
+
+
+Hi [BA name],
+
+While testing story 111, I found a Salesforce platform limitation: a Document Checklist Item can be associated with only one file. When a second file is added to the same placeholder, Salesforce rejects it with:
+'FIELD_INTEGRITY_EXCEPTION: You can only associate a checklist item with one file.'
+
+The upload screen itself supports selecting and uploading multiple files, as the acceptance criteria require, but because of this limitation only one file can be attached directly to each document placeholder.
