@@ -42,7 +42,7 @@
                                     <div class="file-name" title={file.fileName}>{file.fileName}</div>
                                     <div class="file-size">{file.sizeLabel}</div>
                                     <template lwc:if={file.error}>
-                                        <div class="file-error">{file.error}</div>
+                                        <div class="file-error" title={file.errorDetail}>{file.error}</div>
                                     </template>
                                 </div>
                                 <template lwc:if={file.isReady}>
