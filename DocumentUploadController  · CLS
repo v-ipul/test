@@ -1,0 +1,384 @@
+/**
+ * @description Backend for the documentUploadModal LWC (SFWB-111).
+ *              Loads the upload context for a document placeholder (Document Checklist Item),
+ *              validates uploaded files, links them to the placeholder, stamps Document Date /
+ *              Expiration Date on the files, and updates the placeholder summary fields used by
+ *              the displayDocumentChecklistItems component (SFWB-67).
+ */
+public with sharing class DocumentUploadController {
+
+    @TestVisible
+    private static final Long MAX_FILE_SIZE = 25L * 1024 * 1024;
+
+    @TestVisible
+    private static final Set<String> ALLOWED_EXTENSIONS = new Set<String>{
+        'pdf', 'jpg', 'jpeg', 'png', 'tif', 'tiff'
+    };
+
+    private static final String MATRIX_NAME = 'Document Type Settings';
+    private static final String MATRIX_INPUT_COLUMN = 'DocumentTypeName';
+    private static final String MATRIX_VALID_FOR_COLUMN = 'ValidForDays';
+
+    private static final String MSG_TYPE = 'File type not supported. Please upload a PDF, JPG, PNG, or TIFF file.';
+    private static final String MSG_SIZE = 'File is too large. Maximum file size is 25 MB.';
+    private static final String MSG_DATE = 'Document Date is required.';
+
+    @TestVisible
+    private static Integer testValidForDays;
+
+    public class UploadContext {
+        @AuraEnabled public Id documentChecklistItemId;
+        @AuraEnabled public String documentName;
+        @AuraEnabled public String parentName;
+        @AuraEnabled public String instruction;
+        @AuraEnabled public Integer validForDays;
+        @AuraEnabled public List<FileInfo> existingFiles;
+    }
+
+    public class FileInfo {
+        @AuraEnabled public Id contentDocumentId;
+        @AuraEnabled public String fileName;
+        @AuraEnabled public Long size;
+        @AuraEnabled public Date documentDate;
+        @AuraEnabled public Date currentUntil;
+        @AuraEnabled public String status;
+        @AuraEnabled public String error;
+    }
+
+    public class UploadResult {
+        @AuraEnabled public Integer successCount = 0;
+        @AuraEnabled public List<Id> failedIds = new List<Id>();
+    }
+
+    /**
+     * @description AC1, AC2, AC6, AC7: data shown when the modal opens.
+     */
+    @AuraEnabled
+    public static UploadContext getUploadContext(Id documentChecklistItemId) {
+        if (documentChecklistItemId == null) {
+            throw new AuraHandledException('A document placeholder is required.');
+        }
+        try {
+            DocumentChecklistItem dci = getChecklistItem(documentChecklistItemId);
+
+            UploadContext ctx = new UploadContext();
+            ctx.documentChecklistItemId = dci.Id;
+            ctx.documentName = dci.DocumentType != null ? dci.DocumentType.MasterLabel : dci.Name;
+            ctx.parentName = getParentName(dci);
+            ctx.instruction = dci.Instruction;
+            ctx.validForDays = getValidForDays(
+                dci.DocumentType != null ? dci.DocumentType.DeveloperName : null
+            );
+            ctx.existingFiles = getExistingFiles(dci.Id);
+            return ctx;
+        } catch (AuraHandledException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AuraHandledException('Unable to load the upload details: ' + e.getMessage());
+        }
+    }
+
+    /**
+     * @description AC3, AC4: size and type check for files just uploaded (not yet linked).
+     */
+    @AuraEnabled
+    public static List<FileInfo> getFileDetails(List<Id> contentDocumentIds) {
+        List<FileInfo> results = new List<FileInfo>();
+        if (contentDocumentIds == null || contentDocumentIds.isEmpty()) {
+            return results;
+        }
+        for (ContentVersion cv : getOwnedLatestVersions(new Set<Id>(contentDocumentIds))) {
+            FileInfo info = toFileInfo(cv);
+            info.error = validateFile(cv);
+            results.add(info);
+        }
+        return results;
+    }
+
+    /**
+     * @description AC5, AC8, AC9: links files to the placeholder, stamps dates,
+     *              and refreshes the placeholder summary fields.
+     */
+    @AuraEnabled
+    public static UploadResult finalizeUpload(
+        Id documentChecklistItemId,
+        List<Id> contentDocumentIds,
+        Date documentDate
+    ) {
+        if (documentChecklistItemId == null) {
+            throw new AuraHandledException('A document placeholder is required.');
+        }
+        if (documentDate == null) {
+            throw new AuraHandledException(MSG_DATE);
+        }
+        if (contentDocumentIds == null || contentDocumentIds.isEmpty()) {
+            throw new AuraHandledException('Select at least one file to upload.');
+        }
+
+        UploadResult result = new UploadResult();
+        try {
+            DocumentChecklistItem dci = getChecklistItem(documentChecklistItemId);
+            Integer validForDays = getValidForDays(
+                dci.DocumentType != null ? dci.DocumentType.DeveloperName : null
+            );
+            Date expirationDate = validForDays == null ? null : documentDate.addDays(validForDays);
+
+            Set<Id> requestedIds = new Set<Id>(contentDocumentIds);
+            Map<Id, ContentVersion> validVersions = new Map<Id, ContentVersion>();
+            for (ContentVersion cv : getOwnedLatestVersions(requestedIds)) {
+                if (validateFile(cv) == null) {
+                    validVersions.put(cv.ContentDocumentId, cv);
+                }
+            }
+            for (Id docId : requestedIds) {
+                if (!validVersions.containsKey(docId)) {
+                    result.failedIds.add(docId);
+                }
+            }
+
+            // 1. Link files to the placeholder first (a file trigger can then see the parent).
+            List<ContentDocumentLink> links = new List<ContentDocumentLink>();
+            List<Id> linkOrder = new List<Id>(validVersions.keySet());
+            for (Id docId : linkOrder) {
+                links.add(new ContentDocumentLink(
+                    ContentDocumentId = docId,
+                    LinkedEntityId = dci.Id,
+                    ShareType = 'I',
+                    Visibility = 'AllUsers'
+                ));
+            }
+            Set<Id> linkedIds = new Set<Id>();
+            if (!links.isEmpty()) {
+                Database.SaveResult[] saves = Database.insert(links, false);
+                for (Integer i = 0; i < saves.size(); i++) {
+                    if (saves[i].isSuccess()) {
+                        linkedIds.add(linkOrder[i]);
+                    } else {
+                        result.failedIds.add(linkOrder[i]);
+                    }
+                }
+            }
+
+            // 2. Stamp Document Date and Expiration Date on each linked file.
+            List<ContentVersion> versionUpdates = new List<ContentVersion>();
+            for (Id docId : linkedIds) {
+                versionUpdates.add(new ContentVersion(
+                    Id = validVersions.get(docId).Id,
+                    BKU_Document_Date__c = documentDate,
+                    BKU_Expiration_Date__c = expirationDate
+                ));
+            }
+            if (!versionUpdates.isEmpty()) {
+                update versionUpdates;
+            }
+            result.successCount = linkedIds.size();
+
+            // 3. Refresh placeholder summary (Files, Status, Current Until, Last Updated).
+            if (result.successCount > 0) {
+                refreshPlaceholder(dci.Id);
+            }
+            return result;
+        } catch (AuraHandledException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AuraHandledException('File upload failed. Please try again. ' + e.getMessage());
+        }
+    }
+
+    /**
+     * @description Deletes files the user uploaded in the modal but removed or cancelled.
+     *              Never deletes a file already linked to a document placeholder.
+     */
+    @AuraEnabled
+    public static void discardFiles(List<Id> contentDocumentIds) {
+        if (contentDocumentIds == null || contentDocumentIds.isEmpty()) {
+            return;
+        }
+        Set<Id> ids = new Set<Id>(contentDocumentIds);
+        for (ContentDocumentLink link : [
+            SELECT ContentDocumentId, LinkedEntityId
+            FROM ContentDocumentLink
+            WHERE ContentDocumentId IN :ids
+        ]) {
+            if (link.LinkedEntityId.getSObjectType() == DocumentChecklistItem.SObjectType) {
+                ids.remove(link.ContentDocumentId);
+            }
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        Id userId = UserInfo.getUserId();
+        List<ContentDocument> docs = [
+            SELECT Id FROM ContentDocument
+            WHERE Id IN :ids AND OwnerId = :userId
+        ];
+        if (!docs.isEmpty()) {
+            Database.delete(docs, false);
+        }
+    }
+
+    // ---------- helpers ----------
+
+    private static DocumentChecklistItem getChecklistItem(Id dciId) {
+        List<DocumentChecklistItem> items = [
+            SELECT Id, Name, ParentRecordId, Instruction,
+                   DocumentTypeId, DocumentType.MasterLabel, DocumentType.DeveloperName,
+                   BKU_Loan_Inquiry__c, BKU_Loan_Inquiry__r.Name
+            FROM DocumentChecklistItem
+            WHERE Id = :dciId
+            WITH USER_MODE
+            LIMIT 1
+        ];
+        if (items.isEmpty()) {
+            throw new AuraHandledException('The document placeholder was not found or you do not have access to it.');
+        }
+        return items[0];
+    }
+
+    private static String getParentName(DocumentChecklistItem dci) {
+        if (dci.ParentRecordId != null &&
+            dci.ParentRecordId.getSObjectType() == Account.SObjectType) {
+            List<Account> accounts = [
+                SELECT Name FROM Account WHERE Id = :dci.ParentRecordId WITH USER_MODE LIMIT 1
+            ];
+            if (!accounts.isEmpty()) {
+                return accounts[0].Name;
+            }
+        }
+        if (dci.BKU_Loan_Inquiry__c != null && dci.BKU_Loan_Inquiry__r != null) {
+            return dci.BKU_Loan_Inquiry__r.Name;
+        }
+        return '';
+    }
+
+    private static List<FileInfo> getExistingFiles(Id dciId) {
+        List<FileInfo> files = new List<FileInfo>();
+        Set<Id> docIds = new Set<Id>();
+        for (ContentDocumentLink link : [
+            SELECT ContentDocumentId FROM ContentDocumentLink WHERE LinkedEntityId = :dciId
+        ]) {
+            docIds.add(link.ContentDocumentId);
+        }
+        if (docIds.isEmpty()) {
+            return files;
+        }
+        for (ContentVersion cv : [
+            SELECT Id, ContentDocumentId, Title, FileExtension, ContentSize,
+                   BKU_Document_Date__c, BKU_Expiration_Date__c
+            FROM ContentVersion
+            WHERE ContentDocumentId IN :docIds AND IsLatest = true
+            ORDER BY BKU_Document_Date__c DESC NULLS LAST
+        ]) {
+            files.add(toFileInfo(cv));
+        }
+        return files;
+    }
+
+    private static List<ContentVersion> getOwnedLatestVersions(Set<Id> docIds) {
+        Id userId = UserInfo.getUserId();
+        return [
+            SELECT Id, ContentDocumentId, Title, FileExtension, ContentSize,
+                   BKU_Document_Date__c, BKU_Expiration_Date__c
+            FROM ContentVersion
+            WHERE ContentDocumentId IN :docIds
+              AND IsLatest = true
+              AND ContentDocument.OwnerId = :userId
+        ];
+    }
+
+    private static FileInfo toFileInfo(ContentVersion cv) {
+        FileInfo info = new FileInfo();
+        info.contentDocumentId = cv.ContentDocumentId;
+        String ext = cv.FileExtension;
+        info.fileName = String.isBlank(ext) || cv.Title.toLowerCase().endsWith('.' + ext.toLowerCase())
+            ? cv.Title
+            : cv.Title + '.' + ext;
+        info.size = cv.ContentSize;
+        info.documentDate = cv.BKU_Document_Date__c;
+        info.currentUntil = cv.BKU_Expiration_Date__c;
+        info.status = getFileStatus(cv.BKU_Expiration_Date__c);
+        return info;
+    }
+
+    @TestVisible
+    private static String validateFile(ContentVersion cv) {
+        String ext = cv.FileExtension == null ? '' : cv.FileExtension.toLowerCase();
+        if (!ALLOWED_EXTENSIONS.contains(ext)) {
+            return MSG_TYPE;
+        }
+        if (cv.ContentSize != null && cv.ContentSize > MAX_FILE_SIZE) {
+            return MSG_SIZE;
+        }
+        return null;
+    }
+
+    @TestVisible
+    private static String getFileStatus(Date expirationDate) {
+        return expirationDate == null || expirationDate >= Date.today() ? 'Current' : 'Expired';
+    }
+
+    /**
+     * @description Keeps the columns read by displayDocumentChecklistItems in sync:
+     *              Files__c, Status, BKU_Latest_Current_Until__c, ValidationDateTime (Last Updated).
+     */
+    private static void refreshPlaceholder(Id dciId) {
+        Set<Id> docIds = new Set<Id>();
+        for (ContentDocumentLink link : [
+            SELECT ContentDocumentId FROM ContentDocumentLink WHERE LinkedEntityId = :dciId
+        ]) {
+            docIds.add(link.ContentDocumentId);
+        }
+        Date latest;
+        for (ContentVersion cv : [
+            SELECT BKU_Expiration_Date__c FROM ContentVersion
+            WHERE ContentDocumentId IN :docIds AND IsLatest = true
+        ]) {
+            if (cv.BKU_Expiration_Date__c != null &&
+                (latest == null || cv.BKU_Expiration_Date__c > latest)) {
+                latest = cv.BKU_Expiration_Date__c;
+            }
+        }
+        DocumentChecklistItem dci = new DocumentChecklistItem(Id = dciId);
+        dci.put('Files__c', docIds.size());
+        dci.Status = docIds.isEmpty() ? 'New' : 'Uploaded';
+        dci.put('BKU_Latest_Current_Until__c', latest);
+        dci.ValidationDateTime = System.now();
+        update dci;
+    }
+
+    /**
+     * @description AC6: Valid For (Days) from Decision Matrix "Document Type Settings".
+     *              Returns null (no limit) if the type is not in the matrix or the matrix can't be read.
+     */
+    @TestVisible
+    private static Integer getValidForDays(String documentTypeDeveloperName) {
+        if (Test.isRunningTest() && testValidForDays != null) {
+            return testValidForDays;
+        }
+        if (String.isBlank(documentTypeDeveloperName)) {
+            return null;
+        }
+        try {
+            for (CalculationMatrixRow row : [
+                SELECT InputData, OutputData
+                FROM CalculationMatrixRow
+                WHERE CalculationMatrixVersion.CalculationMatrix.Name = :MATRIX_NAME
+                  AND CalculationMatrixVersion.IsEnabled = true
+                LIMIT 2000
+            ]) {
+                Map<String, Object> input = (Map<String, Object>) JSON.deserializeUntyped(row.InputData);
+                if (documentTypeDeveloperName.equalsIgnoreCase(String.valueOf(input.get(MATRIX_INPUT_COLUMN)))) {
+                    Map<String, Object> output = (Map<String, Object>) JSON.deserializeUntyped(row.OutputData);
+                    Object value = output.get(MATRIX_VALID_FOR_COLUMN);
+                    if (value == null || String.isBlank(String.valueOf(value))) {
+                        return null;
+                    }
+                    return Decimal.valueOf(String.valueOf(value)).intValue();
+                }
+            }
+        } catch (Exception e) {
+            System.debug(LoggingLevel.WARN, 'Valid For Days lookup failed: ' + e.getMessage());
+        }
+        return null;
+    }
+}
