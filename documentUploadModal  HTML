@@ -1,0 +1,141 @@
+<template>
+    <lightning-modal-header label={modalTitle}></lightning-modal-header>
+
+    <lightning-modal-body>
+        <template lwc:if={isLoading}>
+            <lightning-spinner alternative-text="Loading" size="medium"></lightning-spinner>
+        </template>
+
+        <div class="slds-grid slds-wrap slds-gutters">
+            <!-- Left section -->
+            <div class="slds-col slds-size_1-of-1 slds-medium-size_7-of-12">
+                <lightning-file-upload
+                    label="Files"
+                    name="documentUpload"
+                    accept={acceptedFormats}
+                    onuploadfinished={handleUploadFinished}
+                    disabled={isUploading}
+                    multiple>
+                </lightning-file-upload>
+                <p class="slds-text-body_small slds-text-color_weak slds-m-top_xx-small">
+                    PDF, JPG, PNG, TIFF – several files allowed. Max file size: 25 MB per file.
+                </p>
+
+                <h3 class="section-title">New files ({newFileCount})</h3>
+                <template lwc:if={hasNewFiles}>
+                    <ul class="file-list">
+                        <template for:each={newFiles} for:item="file">
+                            <li key={file.contentDocumentId} class="file-row">
+                                <lightning-icon icon-name={file.iconName} size="small"></lightning-icon>
+                                <div class="file-info">
+                                    <div class="file-name" title={file.fileName}>{file.fileName}</div>
+                                    <div class="file-size">{file.sizeLabel}</div>
+                                    <template lwc:if={file.error}>
+                                        <div class="file-error">{file.error}</div>
+                                    </template>
+                                </div>
+                                <template lwc:if={file.isReady}>
+                                    <span class="file-ready">
+                                        <lightning-icon icon-name="utility:success" size="x-small" variant="success"></lightning-icon>
+                                        Ready
+                                    </span>
+                                </template>
+                                <lightning-button-icon
+                                    icon-name="utility:close"
+                                    variant="bare"
+                                    alternative-text="Remove file"
+                                    data-id={file.contentDocumentId}
+                                    onclick={handleRemoveFile}
+                                    disabled={isUploading}>
+                                </lightning-button-icon>
+                            </li>
+                        </template>
+                    </ul>
+                </template>
+                <template lwc:else>
+                    <p class="slds-text-color_weak slds-text-body_small">No files selected.</p>
+                </template>
+
+                <div class="existing-header">
+                    <h3 class="section-title">Existing files on this placeholder</h3>
+                    <a href={viewAllVersionsUrl} target="_blank" rel="noopener noreferrer">View all versions</a>
+                </div>
+                <template lwc:if={hasExistingFiles}>
+                    <table class="slds-table slds-table_bordered slds-table_cell-buffer existing-table">
+                        <thead>
+                            <tr>
+                                <th>File Name</th>
+                                <th>Document Date</th>
+                                <th>Current Until</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <template for:each={existingFiles} for:item="file">
+                                <tr key={file.contentDocumentId}>
+                                    <td class="slds-truncate" title={file.fileName}>{file.fileName}</td>
+                                    <td>
+                                        <lightning-formatted-date-time value={file.documentDate} year="numeric" month="2-digit" day="2-digit" time-zone="UTC"></lightning-formatted-date-time>
+                                    </td>
+                                    <td>
+                                        <template lwc:if={file.currentUntil}>
+                                            <lightning-formatted-date-time value={file.currentUntil} year="numeric" month="2-digit" day="2-digit" time-zone="UTC"></lightning-formatted-date-time>
+                                        </template>
+                                        <template lwc:else>No limit</template>
+                                    </td>
+                                    <td><span class={file.statusClass}>{file.status}</span></td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </template>
+                <template lwc:else>
+                    <p class="slds-text-color_weak slds-text-body_small">No files uploaded yet.</p>
+                </template>
+            </div>
+
+            <!-- Right section -->
+            <div class="slds-col slds-size_1-of-1 slds-medium-size_5-of-12">
+                <template lwc:if={hasInstruction}>
+                    <div class="instruction-box">
+                        <lightning-icon icon-name="utility:info" size="x-small"></lightning-icon>
+                        <div>
+                            <div class="instruction-title">Document Instructions</div>
+                            <div>{context.instruction}</div>
+                        </div>
+                    </div>
+                </template>
+
+                <lightning-input
+                    data-id="documentDate"
+                    type="date"
+                    label="Document Date"
+                    required
+                    value={documentDate}
+                    message-when-value-missing="Document Date is required."
+                    onchange={handleDateChange}
+                    disabled={isUploading}>
+                </lightning-input>
+                <p class="slds-text-body_small slds-text-color_weak slds-m-bottom_small">
+                    Enter the date of the document (e.g., statement date). This date will apply to all selected files.
+                </p>
+
+                <lightning-input
+                    label="Valid For (Days)"
+                    value={validForLabel}
+                    readonly>
+                </lightning-input>
+                <p class="slds-text-body_small slds-text-color_weak">
+                    Validity period configured for this document type.
+                </p>
+            </div>
+        </div>
+    </lightning-modal-body>
+
+    <lightning-modal-footer>
+        <lightning-button label="Cancel" onclick={handleCancel} disabled={isUploading}></lightning-button>
+        <lightning-button class="slds-m-left_x-small" label="Upload" variant="brand"
+            onclick={handleUpload} disabled={isUploadDisabled}>
+        </lightning-button>
+    </lightning-modal-footer>
+</template>
