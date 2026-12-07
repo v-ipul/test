@@ -48,6 +48,7 @@ public with sharing class DocumentUploadController {
     public class UploadResult {
         @AuraEnabled public Integer successCount = 0;
         @AuraEnabled public List<Id> failedIds = new List<Id>();
+        @AuraEnabled public Map<Id, String> errors = new Map<Id, String>();
     }
 
     /**
@@ -126,13 +127,19 @@ public with sharing class DocumentUploadController {
             Set<Id> requestedIds = new Set<Id>(contentDocumentIds);
             Map<Id, ContentVersion> validVersions = new Map<Id, ContentVersion>();
             for (ContentVersion cv : getOwnedLatestVersions(requestedIds)) {
-                if (validateFile(cv) == null) {
+                String fileError = validateFile(cv);
+                if (fileError == null) {
                     validVersions.put(cv.ContentDocumentId, cv);
+                } else {
+                    result.errors.put(cv.ContentDocumentId, fileError);
                 }
             }
             for (Id docId : requestedIds) {
                 if (!validVersions.containsKey(docId)) {
                     result.failedIds.add(docId);
+                    if (!result.errors.containsKey(docId)) {
+                        result.errors.put(docId, 'File not found, or it was not uploaded by the current user.');
+                    }
                 }
             }
 
@@ -154,7 +161,11 @@ public with sharing class DocumentUploadController {
                     if (saves[i].isSuccess()) {
                         linkedIds.add(linkOrder[i]);
                     } else {
+                        String reason = saves[i].getErrors()[0].getStatusCode() + ': ' +
+                            saves[i].getErrors()[0].getMessage();
+                        System.debug(LoggingLevel.ERROR, 'ContentDocumentLink failed for ' + linkOrder[i] + ' - ' + reason);
                         result.failedIds.add(linkOrder[i]);
+                        result.errors.put(linkOrder[i], reason);
                     }
                 }
             }
