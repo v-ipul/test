@@ -174,11 +174,20 @@ export default class DocumentUploadModal extends LightningModal {
                 return;
             }
             // AC4: keep failed files visible with an error; successful ones leave the list.
+            // eslint-disable-next-line no-console
+            console.error('Document upload failures:', JSON.stringify(result.errors));
+            const reasons = result.errors || {};
             this.newFiles = this.newFiles
                 .filter((f) => !ids.includes(f.contentDocumentId) || failed.has(f.contentDocumentId))
                 .map((f) =>
                     failed.has(f.contentDocumentId)
-                        ? { ...f, error: UPLOAD_FAILED, isReady: false, isPending: true }
+                        ? {
+                            ...f,
+                            error: UPLOAD_FAILED,
+                            errorDetail: reasons[f.contentDocumentId] || '',
+                            isReady: false,
+                            isPending: true
+                        }
                         : f
                 );
             this.showToast(
