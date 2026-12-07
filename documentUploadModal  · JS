@@ -1,0 +1,247 @@
+import { api } from 'lwc';
+import LightningModal from 'lightning/modal';
+import Toast from 'lightning/toast';
+import getUploadContext from '@salesforce/apex/DocumentUploadController.getUploadContext';
+import getFileDetails from '@salesforce/apex/DocumentUploadController.getFileDetails';
+import finalizeUpload from '@salesforce/apex/DocumentUploadController.finalizeUpload';
+import discardFiles from '@salesforce/apex/DocumentUploadController.discardFiles';
+
+const UPLOAD_FAILED = 'File upload failed. Please try again.';
+const DATE_REQUIRED = 'Document Date is required.';
+
+/**
+ * SFWB-111: Upload modal opened from displayDocumentChecklistItems (SFWB-67).
+ * Returns 'uploaded' when at least one file was added, otherwise 'cancel'.
+ */
+export default class DocumentUploadModal extends LightningModal {
+    @api documentChecklistItemId;
+
+    context = {};
+    existingFiles = [];
+    newFiles = [];
+    documentDate;
+    isLoading = true;
+    isUploading = false;
+    anyUploaded = false;
+    closedByButton = false;
+
+    acceptedFormats = ['.pdf', '.jpg', '.jpeg', '.png', '.tif', '.tiff'];
+
+    connectedCallback() {
+        this.loadContext();
+    }
+
+    disconnectedCallback() {
+        // Header X or Esc: clean up files uploaded but never added to the placeholder.
+        if (!this.closedByButton) {
+            this.discard(this.pendingIds);
+        }
+    }
+
+    async loadContext() {
+        this.isLoading = true;
+        try {
+            this.context = await getUploadContext({
+                documentChecklistItemId: this.documentChecklistItemId
+            });
+            this.existingFiles = (this.context.existingFiles || []).map((file) => ({
+                ...file,
+                statusClass: file.status === 'Expired' ? 'status-badge expired' : 'status-badge current'
+            }));
+        } catch (error) {
+            this.showToast('Error', this.reduceError(error), 'error');
+        } finally {
+            this.isLoading = false;
+        }
+    }
+
+    // ---------- getters ----------
+
+    get modalTitle() {
+        const doc = this.context.documentName || 'Document';
+        return this.context.parentName ? `Upload: ${doc} · ${this.context.parentName}` : `Upload: ${doc}`;
+    }
+
+    get hasInstruction() {
+        return !!this.context.instruction;
+    }
+
+    get validForLabel() {
+        const days = this.context.validForDays;
+        return days === null || days === undefined ? 'No limit' : String(days);
+    }
+
+    get newFileCount() {
+        return this.newFiles.length;
+    }
+
+    get hasNewFiles() {
+        return this.newFiles.length > 0;
+    }
+
+    get hasExistingFiles() {
+        return this.existingFiles.length > 0;
+    }
+
+    get readyIds() {
+        return this.newFiles.filter((f) => f.isReady).map((f) => f.contentDocumentId);
+    }
+
+    get pendingIds() {
+        return this.newFiles.filter((f) => f.isPending).map((f) => f.contentDocumentId);
+    }
+
+    get isUploadDisabled() {
+        return this.isUploading || this.isLoading || this.readyIds.length === 0;
+    }
+
+    get viewAllVersionsUrl() {
+        return `/lightning/r/DocumentChecklistItem/${this.documentChecklistItemId}/related/AttachedContentDocuments/view`;
+    }
+
+    // ---------- handlers ----------
+
+    async handleUploadFinished(event) {
+        const uploaded = event.detail.files || [];
+        if (!uploaded.length) {
+            return;
+        }
+        const ids = uploaded.map((f) => f.documentId);
+        try {
+            const details = await getFileDetails({ contentDocumentIds: ids });
+            const byId = new Map(details.map((d) => [d.contentDocumentId, d]));
+            const invalidIds = [];
+            const rows = uploaded.map((f) => {
+                const info = byId.get(f.documentId);
+                const error = info ? info.error : UPLOAD_FAILED;
+                if (error) {
+                    invalidIds.push(f.documentId);
+                }
+                return this.buildFileRow(f.documentId, info ? info.fileName : f.name, info ? info.size : null, error);
+            });
+            this.newFiles = [...this.newFiles, ...rows];
+            // AC4: invalid files are never added to the placeholder, so remove them from storage now.
+            this.discard(invalidIds);
+        } catch (error) {
+            const rows = uploaded.map((f) => this.buildFileRow(f.documentId, f.name, null, UPLOAD_FAILED));
+            this.newFiles = [...this.newFiles, ...rows];
+            this.discard(ids);
+        }
+    }
+
+    handleRemoveFile(event) {
+        const id = event.currentTarget.dataset.id;
+        const file = this.newFiles.find((f) => f.contentDocumentId === id);
+        this.newFiles = this.newFiles.filter((f) => f.contentDocumentId !== id);
+        if (file && file.isPending) {
+            this.discard([id]);
+        }
+    }
+
+    handleDateChange(event) {
+        this.documentDate = event.target.value;
+        event.target.setCustomValidity('');
+        event.target.reportValidity();
+    }
+
+    async handleUpload() {
+        const dateInput = this.template.querySelector('[data-id="documentDate"]');
+        if (!this.documentDate) {
+            dateInput.setCustomValidity(DATE_REQUIRED);
+            dateInput.reportValidity();
+            return;
+        }
+        const ids = this.readyIds;
+        if (!ids.length) {
+            return;
+        }
+
+        this.isUploading = true;
+        try {
+            const result = await finalizeUpload({
+                documentChecklistItemId: this.documentChecklistItemId,
+                contentDocumentIds: ids,
+                documentDate: this.documentDate
+            });
+            const failed = new Set(result.failedIds || []);
+            if (result.successCount > 0) {
+                this.anyUploaded = true;
+            }
+            if (failed.size === 0) {
+                this.showToast('Success', `${result.successCount} file(s) uploaded.`, 'success');
+                this.closedByButton = true;
+                this.close('uploaded');
+                return;
+            }
+            // AC4: keep failed files visible with an error; successful ones leave the list.
+            this.newFiles = this.newFiles
+                .filter((f) => !ids.includes(f.contentDocumentId) || failed.has(f.contentDocumentId))
+                .map((f) =>
+                    failed.has(f.contentDocumentId)
+                        ? { ...f, error: UPLOAD_FAILED, isReady: false, isPending: true }
+                        : f
+                );
+            this.showToast(
+                'Upload incomplete',
+                `${result.successCount} file(s) uploaded, ${failed.size} failed.`,
+                'warning'
+            );
+            this.loadContext();
+        } catch (error) {
+            this.showToast('Error', this.reduceError(error), 'error');
+        } finally {
+            this.isUploading = false;
+        }
+    }
+
+    handleCancel() {
+        this.discard(this.pendingIds);
+        this.closedByButton = true;
+        this.close(this.anyUploaded ? 'uploaded' : 'cancel');
+    }
+
+    // ---------- helpers ----------
+
+    buildFileRow(contentDocumentId, fileName, size, error) {
+        const ext = (fileName || '').split('.').pop().toLowerCase();
+        return {
+            contentDocumentId,
+            fileName,
+            sizeLabel: this.formatSize(size),
+            error,
+            isReady: !error,
+            isPending: !error,
+            iconName: ext === 'pdf' ? 'doctype:pdf' : 'doctype:image'
+        };
+    }
+
+    discard(ids) {
+        if (ids && ids.length) {
+            discardFiles({ contentDocumentIds: ids }).catch(() => {});
+        }
+    }
+
+    formatSize(bytes) {
+        if (bytes === null || bytes === undefined) {
+            return '';
+        }
+        if (bytes < 1024) {
+            return `${bytes} B`;
+        }
+        if (bytes < 1024 * 1024) {
+            return `${(bytes / 1024).toFixed(1)} KB`;
+        }
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    showToast(label, message, variant) {
+        Toast.show({ label, message, variant, mode: 'dismissible' }, this);
+    }
+
+    reduceError(error) {
+        if (error?.body?.message) {
+            return error.body.message;
+        }
+        return 'An unexpected error occurred.';
+    }
+}
