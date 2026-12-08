@@ -23,7 +23,6 @@
                         <lightning-file-upload
                             label=""
                             name="documentUpload"
-                            accept={acceptedFormats}
                             onuploadfinished={handleUploadFinished}
                             disabled={isUploading}
                             multiple>
@@ -93,7 +92,7 @@
                         </thead>
                         <tbody>
                             <template for:each={existingFiles} for:item="file">
-                                <tr key={file.contentDocumentId}>
+                                <tr key={file.contentVersionId}>
                                     <td class="cell-name" title={file.fileName}>{file.fileName}</td>
                                     <td>
                                         <lightning-formatted-date-time value={file.documentDate} year="numeric" month="2-digit" day="2-digit" time-zone="UTC"></lightning-formatted-date-time>
