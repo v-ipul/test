@@ -25,7 +25,8 @@ export default class DocumentUploadModal extends LightningModal {
     anyUploaded = false;
     closedByButton = false;
 
-    acceptedFormats = '.pdf,.jpg,.jpeg,.png,.tif,.tiff';
+    // No "accept" filter on lightning-file-upload on purpose: its built-in message
+    // ("Your company doesn't support...") would replace the AC4 message. Type is checked in Apex.
 
     connectedCallback() {
         this.loadContext();
@@ -96,7 +97,10 @@ export default class DocumentUploadModal extends LightningModal {
     }
 
     get viewAllVersionsUrl() {
-        return `/lightning/r/DocumentChecklistItem/${this.documentChecklistItemId}/related/AttachedContentDocuments/view`;
+        // The placeholder holds one document; its version history lists every uploaded file.
+        return this.context.contentDocumentId
+            ? `/lightning/r/ContentDocument/${this.context.contentDocumentId}/view`
+            : `/lightning/r/DocumentChecklistItem/${this.documentChecklistItemId}/related/AttachedContentDocuments/view`;
     }
 
     // ---------- handlers ----------
@@ -183,7 +187,9 @@ export default class DocumentUploadModal extends LightningModal {
                     failed.has(f.contentDocumentId)
                         ? {
                             ...f,
-                            error: UPLOAD_FAILED,
+                            error: (reasons[f.contentDocumentId] || '').startsWith('File is too large')
+                                ? reasons[f.contentDocumentId]
+                                : UPLOAD_FAILED,
                             errorDetail: reasons[f.contentDocumentId] || '',
                             isReady: false,
                             isPending: true
@@ -220,8 +226,21 @@ export default class DocumentUploadModal extends LightningModal {
             error,
             isReady: !error,
             isPending: !error,
-            iconName: ext === 'pdf' ? 'doctype:pdf' : 'doctype:image'
+            iconName: this.getIconName(ext)
         };
+    }
+
+    getIconName(ext) {
+        if (ext === 'pdf') {
+            return 'doctype:pdf';
+        }
+        if (['jpg', 'jpeg', 'png', 'tif', 'tiff'].includes(ext)) {
+            return 'doctype:image';
+        }
+        if (ext === 'csv') {
+            return 'doctype:csv';
+        }
+        return 'doctype:unknown';
     }
 
     discard(ids) {
