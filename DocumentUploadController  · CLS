@@ -1,14 +1,24 @@
 /**
  * @description Backend for the documentUploadModal LWC (SFWB-111).
- *              Loads the upload context for a document placeholder (Document Checklist Item),
- *              validates uploaded files, links them to the placeholder, stamps Document Date /
- *              Expiration Date on the files, and updates the placeholder summary fields used by
- *              the displayDocumentChecklistItems component (SFWB-67).
+ *              DML runs in system mode on purpose: Files__c, BKU_Latest_Current_Until__c,
+ *              ValidationDateTime and the ContentVersion date fields are system-maintained,
+ *              so users don't need (and shouldn't get) edit access to them. Record access is
+ *              still checked: the placeholder is read WITH USER_MODE before any change.
+ *              Salesforce allows only ONE file per Document Checklist Item, so each placeholder
+ *              keeps a single ContentDocument and every additional upload is stored as a new
+ *              VERSION of that document (Option B).
+ *              - First file on an empty placeholder: linked directly (up to 25 MB).
+ *              - Additional files: copied into a new version (limited by Apex heap, see maxVersionCopySize).
+ *              Also updates the placeholder fields read by displayDocumentChecklistItems (SFWB-67).
  */
 public with sharing class DocumentUploadController {
 
     @TestVisible
     private static final Long MAX_FILE_SIZE = 25L * 1024 * 1024;
+
+    /** Max size of an ADDITIONAL file (copied into a new version through Apex heap). */
+    @TestVisible
+    private static Long maxVersionCopySize = 5L * 1024 * 1024;
 
     @TestVisible
     private static final Set<String> ALLOWED_EXTENSIONS = new Set<String>{
@@ -26,8 +36,11 @@ public with sharing class DocumentUploadController {
     @TestVisible
     private static Integer testValidForDays;
 
+    public class FileTooLargeException extends Exception {}
+
     public class UploadContext {
         @AuraEnabled public Id documentChecklistItemId;
+        @AuraEnabled public Id contentDocumentId;
         @AuraEnabled public String documentName;
         @AuraEnabled public String parentName;
         @AuraEnabled public String instruction;
@@ -37,6 +50,7 @@ public with sharing class DocumentUploadController {
 
     public class FileInfo {
         @AuraEnabled public Id contentDocumentId;
+        @AuraEnabled public Id contentVersionId;
         @AuraEnabled public String fileName;
         @AuraEnabled public Long size;
         @AuraEnabled public Date documentDate;
@@ -61,16 +75,18 @@ public with sharing class DocumentUploadController {
         }
         try {
             DocumentChecklistItem dci = getChecklistItem(documentChecklistItemId);
+            Id linkedDocId = getLinkedDocumentId(dci.Id);
 
             UploadContext ctx = new UploadContext();
             ctx.documentChecklistItemId = dci.Id;
+            ctx.contentDocumentId = linkedDocId;
             ctx.documentName = dci.DocumentType != null ? dci.DocumentType.MasterLabel : dci.Name;
             ctx.parentName = getParentName(dci);
             ctx.instruction = dci.Instruction;
             ctx.validForDays = getValidForDays(
                 dci.DocumentType != null ? dci.DocumentType.DeveloperName : null
             );
-            ctx.existingFiles = getExistingFiles(dci.Id);
+            ctx.existingFiles = getExistingFiles(linkedDocId);
             return ctx;
         } catch (AuraHandledException e) {
             throw e;
@@ -80,7 +96,7 @@ public with sharing class DocumentUploadController {
     }
 
     /**
-     * @description AC3, AC4: size and type check for files just uploaded (not yet linked).
+     * @description AC3, AC4: size and type check for files just uploaded (not yet added).
      */
     @AuraEnabled
     public static List<FileInfo> getFileDetails(List<Id> contentDocumentIds) {
@@ -97,8 +113,8 @@ public with sharing class DocumentUploadController {
     }
 
     /**
-     * @description AC5, AC8, AC9: links files to the placeholder, stamps dates,
-     *              and refreshes the placeholder summary fields.
+     * @description AC5, AC8, AC9: adds the files to the placeholder's document, stamps dates
+     *              on each version, and refreshes the placeholder summary fields.
      */
     @AuraEnabled
     public static UploadResult finalizeUpload(
@@ -124,9 +140,9 @@ public with sharing class DocumentUploadController {
             );
             Date expirationDate = validForDays == null ? null : documentDate.addDays(validForDays);
 
-            Set<Id> requestedIds = new Set<Id>(contentDocumentIds);
+            // Validate files (type, size, ownership).
             Map<Id, ContentVersion> validVersions = new Map<Id, ContentVersion>();
-            for (ContentVersion cv : getOwnedLatestVersions(requestedIds)) {
+            for (ContentVersion cv : getOwnedLatestVersions(new Set<Id>(contentDocumentIds))) {
                 String fileError = validateFile(cv);
                 if (fileError == null) {
                     validVersions.put(cv.ContentDocumentId, cv);
@@ -134,8 +150,15 @@ public with sharing class DocumentUploadController {
                     result.errors.put(cv.ContentDocumentId, fileError);
                 }
             }
-            for (Id docId : requestedIds) {
-                if (!validVersions.containsKey(docId)) {
+
+            // Keep the order the user added the files in.
+            List<Id> orderedIds = new List<Id>();
+            for (Id docId : contentDocumentIds) {
+                if (validVersions.containsKey(docId)) {
+                    if (!orderedIds.contains(docId)) {
+                        orderedIds.add(docId);
+                    }
+                } else if (!result.failedIds.contains(docId)) {
                     result.failedIds.add(docId);
                     if (!result.errors.containsKey(docId)) {
                         result.errors.put(docId, 'File not found, or it was not uploaded by the current user.');
@@ -143,50 +166,44 @@ public with sharing class DocumentUploadController {
                 }
             }
 
-            // 1. Link files to the placeholder first (a file trigger can then see the parent).
-            List<ContentDocumentLink> links = new List<ContentDocumentLink>();
-            List<Id> linkOrder = new List<Id>(validVersions.keySet());
-            for (Id docId : linkOrder) {
-                links.add(new ContentDocumentLink(
-                    ContentDocumentId = docId,
-                    LinkedEntityId = dci.Id,
-                    ShareType = 'I',
-                    Visibility = 'AllUsers'
-                ));
-            }
-            Set<Id> linkedIds = new Set<Id>();
-            if (!links.isEmpty()) {
-                Database.SaveResult[] saves = Database.insert(links, false);
-                for (Integer i = 0; i < saves.size(); i++) {
-                    if (saves[i].isSuccess()) {
-                        linkedIds.add(linkOrder[i]);
+            Id targetDocId = getLinkedDocumentId(dci.Id);
+
+            for (Id docId : orderedIds) {
+                ContentVersion temp = validVersions.get(docId);
+                Savepoint sp = Database.setSavepoint();
+                try {
+                    if (targetDocId == null) {
+                        // First file on this placeholder: link it directly (no copy, up to 25 MB).
+                        insert as system new ContentDocumentLink(
+                            ContentDocumentId = docId,
+                            LinkedEntityId = dci.Id,
+                            ShareType = 'I',
+                            Visibility = 'AllUsers'
+                        );
+                        update as system new ContentVersion(
+                            Id = temp.Id,
+                            BKU_Document_Date__c = documentDate,
+                            BKU_Expiration_Date__c = expirationDate
+                        );
+                        targetDocId = docId;
                     } else {
-                        String reason = saves[i].getErrors()[0].getStatusCode() + ': ' +
-                            saves[i].getErrors()[0].getMessage();
-                        System.debug(LoggingLevel.ERROR, 'ContentDocumentLink failed for ' + linkOrder[i] + ' - ' + reason);
-                        result.failedIds.add(linkOrder[i]);
-                        result.errors.put(linkOrder[i], reason);
+                        // Placeholder already has its document: add this file as a new version.
+                        addAsNewVersion(targetDocId, temp, documentDate, expirationDate);
                     }
+                    result.successCount++;
+                } catch (Exception e) {
+                    Database.rollback(sp);
+                    String reason = e instanceof FileTooLargeException
+                        ? e.getMessage()
+                        : e.getTypeName() + ': ' + e.getMessage();
+                    System.debug(LoggingLevel.ERROR, 'Upload failed for ' + docId + ' - ' + reason);
+                    result.failedIds.add(docId);
+                    result.errors.put(docId, reason);
                 }
             }
 
-            // 2. Stamp Document Date and Expiration Date on each linked file.
-            List<ContentVersion> versionUpdates = new List<ContentVersion>();
-            for (Id docId : linkedIds) {
-                versionUpdates.add(new ContentVersion(
-                    Id = validVersions.get(docId).Id,
-                    BKU_Document_Date__c = documentDate,
-                    BKU_Expiration_Date__c = expirationDate
-                ));
-            }
-            if (!versionUpdates.isEmpty()) {
-                update versionUpdates;
-            }
-            result.successCount = linkedIds.size();
-
-            // 3. Refresh placeholder summary (Files, Status, Current Until, Last Updated).
             if (result.successCount > 0) {
-                refreshPlaceholder(dci.Id);
+                refreshPlaceholder(dci.Id, targetDocId);
             }
             return result;
         } catch (AuraHandledException e) {
@@ -198,7 +215,7 @@ public with sharing class DocumentUploadController {
 
     /**
      * @description Deletes files the user uploaded in the modal but removed or cancelled.
-     *              Never deletes a file already linked to a document placeholder.
+     *              Never deletes a document already linked to a document placeholder.
      */
     @AuraEnabled
     public static void discardFiles(List<Id> contentDocumentIds) {
@@ -229,6 +246,50 @@ public with sharing class DocumentUploadController {
     }
 
     // ---------- helpers ----------
+
+    /**
+     * @description Copies a temporary uploaded file into a new version of the placeholder's
+     *              document, then deletes the temporary file.
+     */
+    private static void addAsNewVersion(
+        Id targetDocId,
+        ContentVersion temp,
+        Date documentDate,
+        Date expirationDate
+    ) {
+        if (temp.ContentSize != null && temp.ContentSize > maxVersionCopySize) {
+            throw new FileTooLargeException(
+                'File is too large to add to this document. Maximum size for additional files is ' +
+                (maxVersionCopySize / (1024 * 1024)) + ' MB.'
+            );
+        }
+        ContentVersion source = [
+            SELECT Title, PathOnClient, VersionData
+            FROM ContentVersion
+            WHERE Id = :temp.Id
+            LIMIT 1
+        ];
+        insert as system new ContentVersion(
+            ContentDocumentId = targetDocId,
+            Title = source.Title,
+            PathOnClient = source.PathOnClient,
+            VersionData = source.VersionData,
+            ReasonForChange = 'Uploaded from Documents tab',
+            BKU_Document_Date__c = documentDate,
+            BKU_Expiration_Date__c = expirationDate
+        );
+        delete new ContentDocument(Id = temp.ContentDocumentId);
+    }
+
+    private static Id getLinkedDocumentId(Id dciId) {
+        List<ContentDocumentLink> links = [
+            SELECT ContentDocumentId
+            FROM ContentDocumentLink
+            WHERE LinkedEntityId = :dciId
+            LIMIT 1
+        ];
+        return links.isEmpty() ? null : links[0].ContentDocumentId;
+    }
 
     private static DocumentChecklistItem getChecklistItem(Id dciId) {
         List<DocumentChecklistItem> items = [
@@ -262,23 +323,18 @@ public with sharing class DocumentUploadController {
         return '';
     }
 
-    private static List<FileInfo> getExistingFiles(Id dciId) {
+    /** All versions of the placeholder's document, newest first. */
+    private static List<FileInfo> getExistingFiles(Id linkedDocId) {
         List<FileInfo> files = new List<FileInfo>();
-        Set<Id> docIds = new Set<Id>();
-        for (ContentDocumentLink link : [
-            SELECT ContentDocumentId FROM ContentDocumentLink WHERE LinkedEntityId = :dciId
-        ]) {
-            docIds.add(link.ContentDocumentId);
-        }
-        if (docIds.isEmpty()) {
+        if (linkedDocId == null) {
             return files;
         }
         for (ContentVersion cv : [
             SELECT Id, ContentDocumentId, Title, FileExtension, ContentSize,
                    BKU_Document_Date__c, BKU_Expiration_Date__c
             FROM ContentVersion
-            WHERE ContentDocumentId IN :docIds AND IsLatest = true
-            ORDER BY BKU_Document_Date__c DESC NULLS LAST
+            WHERE ContentDocumentId = :linkedDocId
+            ORDER BY CreatedDate DESC
         ]) {
             files.add(toFileInfo(cv));
         }
@@ -300,6 +356,7 @@ public with sharing class DocumentUploadController {
     private static FileInfo toFileInfo(ContentVersion cv) {
         FileInfo info = new FileInfo();
         info.contentDocumentId = cv.ContentDocumentId;
+        info.contentVersionId = cv.Id;
         String ext = cv.FileExtension;
         info.fileName = String.isBlank(ext) || cv.Title.toLowerCase().endsWith('.' + ext.toLowerCase())
             ? cv.Title
@@ -330,31 +387,31 @@ public with sharing class DocumentUploadController {
 
     /**
      * @description Keeps the columns read by displayDocumentChecklistItems in sync:
-     *              Files__c, Status, BKU_Latest_Current_Until__c, ValidationDateTime (Last Updated).
+     *              Files__c (number of versions), Status, BKU_Latest_Current_Until__c,
+     *              ValidationDateTime (Last Updated).
      */
-    private static void refreshPlaceholder(Id dciId) {
-        Set<Id> docIds = new Set<Id>();
-        for (ContentDocumentLink link : [
-            SELECT ContentDocumentId FROM ContentDocumentLink WHERE LinkedEntityId = :dciId
-        ]) {
-            docIds.add(link.ContentDocumentId);
-        }
+    private static void refreshPlaceholder(Id dciId, Id linkedDocId) {
+        Integer fileCount = 0;
         Date latest;
-        for (ContentVersion cv : [
-            SELECT BKU_Expiration_Date__c FROM ContentVersion
-            WHERE ContentDocumentId IN :docIds AND IsLatest = true
-        ]) {
-            if (cv.BKU_Expiration_Date__c != null &&
-                (latest == null || cv.BKU_Expiration_Date__c > latest)) {
-                latest = cv.BKU_Expiration_Date__c;
+        if (linkedDocId != null) {
+            for (ContentVersion cv : [
+                SELECT BKU_Expiration_Date__c FROM ContentVersion
+                WHERE ContentDocumentId = :linkedDocId
+            ]) {
+                fileCount++;
+                if (cv.BKU_Expiration_Date__c != null &&
+                    (latest == null || cv.BKU_Expiration_Date__c > latest)) {
+                    latest = cv.BKU_Expiration_Date__c;
+                }
             }
         }
         DocumentChecklistItem dci = new DocumentChecklistItem(Id = dciId);
-        dci.put('Files__c', docIds.size());
-        dci.Status = docIds.isEmpty() ? 'New' : 'Uploaded';
+        dci.put('Files__c', fileCount);
+        dci.Status = fileCount == 0 ? 'New' : 'Uploaded';
         dci.put('BKU_Latest_Current_Until__c', latest);
         dci.ValidationDateTime = System.now();
-        update dci;
+        // System-maintained summary fields (users have read-only access to some of them).
+        update as system dci;
     }
 
     /**
