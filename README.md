@@ -29,9 +29,25 @@ async handleUploadClick(event) {
 }
 
 
-Hi [BA name],
+New field added as part of development: Valid For Days on Document Checklist Item
 
-While testing story 111, I found a Salesforce platform limitation: a Document Checklist Item can be associated with only one file. When a second file is added to the same placeholder, Salesforce rejects it with:
-'FIELD_INTEGRITY_EXCEPTION: You can only associate a checklist item with one file.'
+Field Label	Field API Name	Data Type	Description
+BKU Valid For Days	BKU_Valid_For_Days__c	Number	Validity period (in days) for the document placeholder, taken from the Document Type Settings decision matrix for its Document Type.
 
-The upload screen itself supports selecting and uploading multiple files, as the acceptance criteria require, but because of this limitation only one file can be attached directly to each document placeholder.
+Why it's needed
+
+The Upload screen needs the Valid For value for each placeholder. It shows it in the read-only Valid For (Days) field and uses it to calculate Current Until (Document Date + Valid For Days).
+Example: Document Date 1 June 2026 + 90 days = Current Until 30 August 2026.
+Storing the value on the placeholder means the Upload screen doesn't have to read the decision matrix directly. That avoids extra Business Rules Engine access for RM and CPO users.
+
+Security: Read access for WB users, the same as the other Document Checklist Item fields.
+
+Discussed and agreed with Abhi.
+
+
+
+-------------
+
+
+BKU Valid For Days
+API name: BKU_Valid_For_Days__c
