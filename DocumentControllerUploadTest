@@ -1,0 +1,264 @@
+/**
+ * @description Tests for DocumentUploadController (SFWB-111).
+ *              NOTE: createRelationship() must satisfy the org's Relationship validation rules.
+ *              If inserts fail, copy the Account setup from DisplayDocumentChecklistItemsCtrlTest.
+ */
+@IsTest
+private class DocumentUploadControllerTest {
+
+    @TestSetup
+    static void setupData() {
+        // DocumentType is inserted in its own runAs block to avoid MIXED_DML_OPERATION
+        // with the Account / Document Checklist Item inserts below.
+        DocumentType docType = new DocumentType(
+            DeveloperName = 'Test_Bank_Statement_111',
+            MasterLabel = 'Test Bank Statement',
+            IsActive = true
+        );
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            insert docType;
+        }
+
+        Account rel = createRelationship();
+        insert rel;
+
+        DocumentChecklistItem dci = new DocumentChecklistItem(
+            Name = 'Test Bank Statement - Test Relationship',
+            ParentRecordId = rel.Id,
+            DocumentTypeId = docType.Id,
+            Status = 'New',
+            Instruction = 'Last 3 months of statements, all pages.'
+        );
+        dci.put('Files__c', 0);
+        insert dci;
+    }
+
+    private static Account createRelationship() {
+        return new Account(
+            Name = 'Test Relationship 111',
+            BillingStreet = '1 Main St', BillingCity = 'Miami', BillingState = 'FL',
+            BillingPostalCode = '33101', BillingCountry = 'United States',
+            ShippingStreet = '1 Main St', ShippingCity = 'Miami', ShippingState = 'FL',
+            ShippingPostalCode = '33101', ShippingCountry = 'United States'
+        );
+    }
+
+    private static Id createFile(String fileName) {
+        ContentVersion cv = new ContentVersion(
+            Title = fileName,
+            PathOnClient = fileName,
+            VersionData = Blob.valueOf('test file content')
+        );
+        insert cv;
+        return [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+    }
+
+    private static DocumentChecklistItem getDci() {
+        return [
+            SELECT Id, Status, Files__c, BKU_Latest_Current_Until__c, ValidationDateTime
+            FROM DocumentChecklistItem LIMIT 1
+        ];
+    }
+
+    @IsTest
+    static void getUploadContextReturnsPlaceholderDetails() {
+        DocumentUploadController.testValidForDays = 90;
+        DocumentChecklistItem dci = getDci();
+
+        Test.startTest();
+        DocumentUploadController.UploadContext ctx = DocumentUploadController.getUploadContext(dci.Id);
+        Test.stopTest();
+
+        Assert.areEqual('Test Bank Statement', ctx.documentName);
+        Assert.areEqual('Test Relationship 111', ctx.parentName);
+        Assert.areEqual('Last 3 months of statements, all pages.', ctx.instruction);
+        Assert.areEqual(90, ctx.validForDays);
+        Assert.isNull(ctx.contentDocumentId);
+        Assert.areEqual(0, ctx.existingFiles.size());
+    }
+
+    @IsTest
+    static void multipleFilesInOneUploadBecomeVersions() {
+        DocumentUploadController.testValidForDays = 90;
+        DocumentChecklistItem dci = getDci();
+        Id docA = createFile('jul_statement.pdf');
+        Id docB = createFile('aug_statement.png');
+        Date docDate = Date.today();
+
+        Test.startTest();
+        DocumentUploadController.UploadResult result = DocumentUploadController.finalizeUpload(
+            dci.Id, new List<Id>{ docA, docB }, docDate
+        );
+        Test.stopTest();
+
+        Assert.areEqual(2, result.successCount);
+        Assert.areEqual(0, result.failedIds.size());
+
+        // One document on the placeholder, two versions, temp document removed.
+        Assert.areEqual(1, [SELECT COUNT() FROM ContentDocumentLink WHERE LinkedEntityId = :dci.Id]);
+        Assert.areEqual(2, [SELECT COUNT() FROM ContentVersion WHERE ContentDocumentId = :docA]);
+        Assert.areEqual(0, [SELECT COUNT() FROM ContentDocument WHERE Id = :docB]);
+
+        DocumentChecklistItem updated = getDci();
+        Assert.areEqual('Uploaded', updated.Status);
+        Assert.areEqual(2, (Decimal) updated.get('Files__c'));
+        Assert.areEqual(docDate.addDays(90), updated.BKU_Latest_Current_Until__c);
+        Assert.isNotNull(updated.ValidationDateTime);
+
+        for (ContentVersion cv : [
+            SELECT BKU_Document_Date__c, BKU_Expiration_Date__c
+            FROM ContentVersion WHERE ContentDocumentId = :docA
+        ]) {
+            Assert.areEqual(docDate, cv.BKU_Document_Date__c);
+            Assert.areEqual(docDate.addDays(90), cv.BKU_Expiration_Date__c);
+        }
+
+        DocumentUploadController.UploadContext ctx = DocumentUploadController.getUploadContext(dci.Id);
+        Assert.areEqual(docA, ctx.contentDocumentId);
+        Assert.areEqual(2, ctx.existingFiles.size());
+        Assert.areEqual('Current', ctx.existingFiles[0].status);
+    }
+
+    @IsTest
+    static void secondUploadAddsVersionToExistingDocument() {
+        DocumentUploadController.testValidForDays = 30;
+        DocumentChecklistItem dci = getDci();
+        Id first = createFile('first.pdf');
+        DocumentUploadController.finalizeUpload(dci.Id, new List<Id>{ first }, Date.today());
+        Id second = createFile('second.pdf');
+
+        Test.startTest();
+        DocumentUploadController.UploadResult result = DocumentUploadController.finalizeUpload(
+            dci.Id, new List<Id>{ second }, Date.today()
+        );
+        Test.stopTest();
+
+        Assert.areEqual(1, result.successCount);
+        Assert.areEqual(2, [SELECT COUNT() FROM ContentVersion WHERE ContentDocumentId = :first]);
+        Assert.areEqual(2, (Decimal) getDci().get('Files__c'));
+    }
+
+    @IsTest
+    static void additionalFileOverVersionLimitFails() {
+        DocumentUploadController.testValidForDays = 30;
+        DocumentUploadController.maxVersionCopySize = 1;
+        DocumentChecklistItem dci = getDci();
+        Id first = createFile('first.pdf');
+        Id second = createFile('second.pdf');
+
+        Test.startTest();
+        DocumentUploadController.UploadResult result = DocumentUploadController.finalizeUpload(
+            dci.Id, new List<Id>{ first, second }, Date.today()
+        );
+        Test.stopTest();
+
+        Assert.areEqual(1, result.successCount);
+        Assert.isTrue(result.failedIds.contains(second));
+        Assert.isTrue(result.errors.get(second).startsWith('File is too large'));
+    }
+
+    @IsTest
+    static void finalizeUploadRejectsUnsupportedFile() {
+        DocumentUploadController.testValidForDays = 90;
+        DocumentChecklistItem dci = getDci();
+        Id goodDoc = createFile('statement.pdf');
+        Id badDoc = createFile('virus.exe');
+
+        Test.startTest();
+        DocumentUploadController.UploadResult result = DocumentUploadController.finalizeUpload(
+            dci.Id, new List<Id>{ goodDoc, badDoc }, Date.today()
+        );
+        Test.stopTest();
+
+        Assert.areEqual(1, result.successCount);
+        Assert.isTrue(result.failedIds.contains(badDoc));
+    }
+
+    @IsTest
+    static void finalizeUploadRequiresDocumentDate() {
+        DocumentChecklistItem dci = getDci();
+        Id doc = createFile('statement.pdf');
+        Boolean threw = false;
+
+        Test.startTest();
+        try {
+            DocumentUploadController.finalizeUpload(dci.Id, new List<Id>{ doc }, null);
+        } catch (AuraHandledException e) {
+            threw = true;
+        }
+        Test.stopTest();
+
+        Assert.isTrue(threw, 'Expected Document Date is required error');
+    }
+
+    @IsTest
+    static void finalizeUploadWithoutValidForLeavesNoExpiration() {
+        DocumentChecklistItem dci = getDci();
+        Id doc = createFile('statement.pdf');
+
+        Test.startTest();
+        DocumentUploadController.finalizeUpload(dci.Id, new List<Id>{ doc }, Date.today());
+        Test.stopTest();
+
+        DocumentChecklistItem updated = getDci();
+        Assert.areEqual('Uploaded', updated.Status);
+        Assert.isNull(updated.BKU_Latest_Current_Until__c);
+    }
+
+    @IsTest
+    static void getFileDetailsFlagsInvalidFiles() {
+        Id goodDoc = createFile('statement.pdf');
+        Id badDoc = createFile('notes.docx');
+
+        Test.startTest();
+        List<DocumentUploadController.FileInfo> files =
+            DocumentUploadController.getFileDetails(new List<Id>{ goodDoc, badDoc });
+        Test.stopTest();
+
+        Assert.areEqual(2, files.size());
+        for (DocumentUploadController.FileInfo f : files) {
+            if (f.contentDocumentId == goodDoc) {
+                Assert.isNull(f.error);
+            } else {
+                Assert.isNotNull(f.error);
+            }
+        }
+    }
+
+    @IsTest
+    static void discardFilesDeletesUnlinkedOnly() {
+        DocumentUploadController.testValidForDays = 30;
+        DocumentChecklistItem dci = getDci();
+        Id linkedDoc = createFile('keep.pdf');
+        Id tempDoc = createFile('remove.pdf');
+        DocumentUploadController.finalizeUpload(dci.Id, new List<Id>{ linkedDoc }, Date.today());
+
+        Test.startTest();
+        DocumentUploadController.discardFiles(new List<Id>{ linkedDoc, tempDoc });
+        Test.stopTest();
+
+        Assert.areEqual(1, [SELECT COUNT() FROM ContentDocument WHERE Id = :linkedDoc]);
+        Assert.areEqual(0, [SELECT COUNT() FROM ContentDocument WHERE Id = :tempDoc]);
+    }
+
+    @IsTest
+    static void helperMethodsAndGuards() {
+        Test.startTest();
+        Assert.areEqual('Current', DocumentUploadController.getFileStatus(null));
+        Assert.areEqual('Current', DocumentUploadController.getFileStatus(Date.today()));
+        Assert.areEqual('Expired', DocumentUploadController.getFileStatus(Date.today().addDays(-1)));
+        Assert.isNull(DocumentUploadController.getValidForDays('Type_Not_In_Matrix_111'));
+        Assert.isNull(DocumentUploadController.getValidForDays(null));
+        Assert.areEqual(0, DocumentUploadController.getFileDetails(new List<Id>()).size());
+        DocumentUploadController.discardFiles(new List<Id>());
+
+        Boolean threw = false;
+        try {
+            DocumentUploadController.getUploadContext(null);
+        } catch (AuraHandledException e) {
+            threw = true;
+        }
+        Assert.isTrue(threw);
+        Test.stopTest();
+    }
+}
