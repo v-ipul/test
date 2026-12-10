@@ -69,7 +69,7 @@ export default class DocumentUploadModal extends LightningModal {
 
     get validForLabel() {
         const days = this.context.validForDays;
-        return days === null || days === undefined ? 'No limit' : String(days);
+        return days === null || days === undefined ? '' : String(days);
     }
 
     get newFileCount() {
