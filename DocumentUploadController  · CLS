@@ -9,6 +9,7 @@
  *              VERSION of that document (Option B).
  *              - First file on an empty placeholder: linked directly (up to 25 MB).
  *              - Additional files: copied into a new version (limited by Apex heap, see maxVersionCopySize).
+ *              Valid For (Days) is read from DocumentChecklistItem.BKU_Valid_For_Days__c.
  *              Also updates the placeholder fields read by displayDocumentChecklistItems (SFWB-67).
  */
 public with sharing class DocumentUploadController {
@@ -25,16 +26,10 @@ public with sharing class DocumentUploadController {
         'pdf', 'jpg', 'jpeg', 'png', 'tif', 'tiff'
     };
 
-    private static final String MATRIX_NAME = 'Document Type Settings';
-    private static final String MATRIX_INPUT_COLUMN = 'DocumentTypeName';
-    private static final String MATRIX_VALID_FOR_COLUMN = 'ValidForDays';
 
     private static final String MSG_TYPE = 'File type not supported. Please upload a PDF, JPG, PNG, or TIFF file.';
     private static final String MSG_SIZE = 'File is too large. Maximum file size is 25 MB.';
     private static final String MSG_DATE = 'Document Date is required.';
-
-    @TestVisible
-    private static Integer testValidForDays;
 
     public class FileTooLargeException extends Exception {}
 
@@ -83,10 +78,7 @@ public with sharing class DocumentUploadController {
             ctx.documentName = dci.DocumentType != null ? dci.DocumentType.MasterLabel : dci.Name;
             ctx.parentName = getParentName(dci);
             ctx.instruction = dci.Instruction;
-            ctx.validForDays = getValidForDays(
-                dci.DocumentType != null ? dci.DocumentType.DeveloperName : null,
-                dci.DocumentType != null ? dci.DocumentType.MasterLabel : null
-            );
+            ctx.validForDays = getValidForDays(dci);
             ctx.existingFiles = getExistingFiles(linkedDocId);
             return ctx;
         } catch (AuraHandledException e) {
@@ -136,10 +128,7 @@ public with sharing class DocumentUploadController {
         UploadResult result = new UploadResult();
         try {
             DocumentChecklistItem dci = getChecklistItem(documentChecklistItemId);
-            Integer validForDays = getValidForDays(
-                dci.DocumentType != null ? dci.DocumentType.DeveloperName : null,
-                dci.DocumentType != null ? dci.DocumentType.MasterLabel : null
-            );
+            Integer validForDays = getValidForDays(dci);
             Date expirationDate = validForDays == null ? null : documentDate.addDays(validForDays);
 
             // Validate files (type, size, ownership).
@@ -297,7 +286,8 @@ public with sharing class DocumentUploadController {
         List<DocumentChecklistItem> items = [
             SELECT Id, Name, ParentRecordId, Instruction,
                    DocumentTypeId, DocumentType.MasterLabel, DocumentType.DeveloperName,
-                   BKU_Loan_Inquiry__c, BKU_Loan_Inquiry__r.Name
+                   BKU_Loan_Inquiry__c, BKU_Loan_Inquiry__r.Name,
+                   BKU_Valid_For_Days__c
             FROM DocumentChecklistItem
             WHERE Id = :dciId
             WITH USER_MODE
@@ -417,66 +407,14 @@ public with sharing class DocumentUploadController {
     }
 
     /**
-     * @description AC6: Valid For (Days) from Decision Matrix "Document Type Settings".
-     *              Matches the matrix DocumentTypeName against the Document Type's developer name
-     *              (and its label as a fallback), ignoring case, spaces, "_" and "-".
-     *              Returns null if the type is not in the matrix.
+     * @description AC6: Valid For (Days) stored on the placeholder (BKU_Valid_For_Days__c).
+     *              The value is populated from the Document Type Settings decision matrix by
+     *              displayDocumentChecklistItems (SFWB-67), so users don't need matrix access here.
+     *              Returns null when the placeholder has no value (no Current Until is calculated).
      */
     @TestVisible
-    private static Integer getValidForDays(String documentTypeDeveloperName) {
-        return getValidForDays(documentTypeDeveloperName, null);
-    }
-
-    @TestVisible
-    private static Integer getValidForDays(String developerName, String label) {
-        if (Test.isRunningTest() && testValidForDays != null) {
-            return testValidForDays;
-        }
-        if (String.isBlank(developerName) && String.isBlank(label)) {
-            return null;
-        }
-        return new MatrixReader().validForDays(normalize(developerName), normalize(label));
-    }
-
-    @TestVisible
-    private static String normalize(String value) {
-        return value == null ? null : value.replaceAll('[^A-Za-z0-9]', '').toLowerCase();
-    }
-
-    /**
-     * @description Reads decision matrix rows without sharing: the matrix is configuration data,
-     *              and business users (RM/CPO) can't see its rows through sharing.
-     */
-    private without sharing class MatrixReader {
-        Integer validForDays(String devKey, String labelKey) {
-            try {
-                List<CalculationMatrixRow> rows = [
-                    SELECT InputData, OutputData
-                    FROM CalculationMatrixRow
-                    WHERE CalculationMatrixVersion.CalculationMatrix.Name = :MATRIX_NAME
-                      AND CalculationMatrixVersion.IsEnabled = true
-                    LIMIT 2000
-                ];
-                if (rows.isEmpty()) {
-                    System.debug(LoggingLevel.WARN, 'No active rows found for matrix ' + MATRIX_NAME);
-                }
-                for (CalculationMatrixRow row : rows) {
-                    Map<String, Object> input = (Map<String, Object>) JSON.deserializeUntyped(row.InputData);
-                    String key = normalize(String.valueOf(input.get(MATRIX_INPUT_COLUMN)));
-                    if (key != null && (key == devKey || key == labelKey)) {
-                        Map<String, Object> output = (Map<String, Object>) JSON.deserializeUntyped(row.OutputData);
-                        Object value = output.get(MATRIX_VALID_FOR_COLUMN);
-                        if (value == null || String.isBlank(String.valueOf(value))) {
-                            return null;
-                        }
-                        return Decimal.valueOf(String.valueOf(value)).intValue();
-                    }
-                }
-                System.debug(LoggingLevel.WARN, 'No matrix row for document type ' + devKey + ' / ' + labelKey);
-            } catch (Exception e) {
-                System.debug(LoggingLevel.WARN, 'Valid For Days lookup failed: ' + e.getMessage());
-            }
-            return null;
-        }
+    private static Integer getValidForDays(DocumentChecklistItem dci) {
+        Object value = dci == null ? null : dci.get('BKU_Valid_For_Days__c');
+        return value == null ? null : ((Decimal) value).intValue();
     }
 }
