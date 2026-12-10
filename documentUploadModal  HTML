@@ -87,7 +87,6 @@
                                 <th>File Name</th>
                                 <th>Document Date</th>
                                 <th>Current Until</th>
-                                <th>Status</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -98,12 +97,8 @@
                                         <lightning-formatted-date-time value={file.documentDate} year="numeric" month="2-digit" day="2-digit" time-zone="UTC"></lightning-formatted-date-time>
                                     </td>
                                     <td>
-                                        <template lwc:if={file.currentUntil}>
-                                            <lightning-formatted-date-time value={file.currentUntil} year="numeric" month="2-digit" day="2-digit" time-zone="UTC"></lightning-formatted-date-time>
-                                        </template>
-                                        <template lwc:else>No limit</template>
+                                        <lightning-formatted-date-time value={file.currentUntil} year="numeric" month="2-digit" day="2-digit" time-zone="UTC"></lightning-formatted-date-time>
                                     </td>
-                                    <td><span class={file.statusClass}>{file.status}</span></td>
                                 </tr>
                             </template>
                         </tbody>
