@@ -68,6 +68,22 @@ Apex Class Access: DocumentUploadController
 Read access on DocumentChecklistItem.BKU_Valid_For_Days__c
 
 
+
+
+Hi Juan, thanks for validating. It's the same issue as SFWB-95: the new field DocumentChecklistItem.BKU_Valid_For_Days__c was deployed without field access for the deployment user, and the controller reads the placeholder in user mode, so the tests can't see the field.
+
+Could you please add this as a manual step before validation, in INT and in the later environments:
+
+Give Read and Edit on DocumentChecklistItem.BKU_Valid_For_Days__c to the System Administrator and System Administrator - Integrations profiles.
+
+Please also confirm that profile access exists in INT for the SFWB-72 fields the tests use:
+
+Document Checklist Item: Files__c, BKU_Latest_Current_Until__c
+ContentVersion: BKU_Document_Date__c, BKU_Expiration_Date__c
+
+After that, the validation should pass with coverage above 75%. Thanks!"
+
+
 -------------
 
 
