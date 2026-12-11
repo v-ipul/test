@@ -34,13 +34,17 @@ private class DocumentUploadControllerTest {
     }
 
     private static Account createRelationship() {
-        return new Account(
+        // State and Country picklists are enabled in this org, so use the code fields.
+        Account rel = new Account(
             Name = 'Test Relationship 111',
-            BillingStreet = '1 Main St', BillingCity = 'Miami', BillingState = 'FL',
-            BillingPostalCode = '33101', BillingCountry = 'United States',
-            ShippingStreet = '1 Main St', ShippingCity = 'Miami', ShippingState = 'FL',
-            ShippingPostalCode = '33101', ShippingCountry = 'United States'
+            BillingStreet = '1 Main St', BillingCity = 'Miami', BillingPostalCode = '33101',
+            ShippingStreet = '1 Main St', ShippingCity = 'Miami', ShippingPostalCode = '33101'
         );
+        rel.put('BillingCountryCode', 'US');
+        rel.put('BillingStateCode', 'FL');
+        rel.put('ShippingCountryCode', 'US');
+        rel.put('ShippingStateCode', 'FL');
+        return rel;
     }
 
     private static Id createFile(String fileName) {
