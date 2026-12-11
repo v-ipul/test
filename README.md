@@ -44,6 +44,28 @@ Security: Read access for WB users, the same as the other Document Checklist Ite
 
 Discussed and agreed with Abhi.
 
+--------------
+
+
+Apex Classes
+
+DocumentUploadController
+DocumentUploadControllerTest
+
+Lightning Web Components
+
+documentUploadModal (new)
+displayDocumentChecklistItems (Mahesh's component, updated to open the Upload modal)
+
+Custom Field
+
+DocumentChecklistItem.BKU_Valid_For_Days__c (Number)
+
+Permission Sets
+
+BKU_WB_RM and BKU_WB_CPO
+Apex Class Access: DocumentUploadController
+Read access on DocumentChecklistItem.BKU_Valid_For_Days__c
 
 
 -------------
