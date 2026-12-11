@@ -8,29 +8,29 @@ private class DocumentUploadControllerTest {
 
     @TestSetup
     static void setupData() {
-        // DocumentType is inserted in its own runAs block to avoid MIXED_DML_OPERATION
-        // with the Account / Document Checklist Item inserts below.
-        DocumentType docType = new DocumentType(
-            DeveloperName = 'Test_Bank_Statement_111',
-            MasterLabel = 'Test Bank Statement',
-            IsActive = true
-        );
-        System.runAs(new User(Id = UserInfo.getUserId())) {
-            insert docType;
-        }
-
         Account rel = createRelationship();
         insert rel;
 
         DocumentChecklistItem dci = new DocumentChecklistItem(
             Name = 'Test Bank Statement - Test Relationship',
             ParentRecordId = rel.Id,
-            DocumentTypeId = docType.Id,
             Status = 'New',
             Instruction = 'Last 3 months of statements, all pages.'
         );
+        // Document Types can't be inserted in tests, so use an existing active one if the org has it.
+        DocumentType existingType = getExistingDocumentType();
+        if (existingType != null) {
+            dci.DocumentTypeId = existingType.Id;
+        }
         dci.put('Files__c', 0);
         insert dci;
+    }
+
+    private static DocumentType getExistingDocumentType() {
+        List<DocumentType> types = [
+            SELECT Id, MasterLabel FROM DocumentType WHERE IsActive = true ORDER BY MasterLabel LIMIT 1
+        ];
+        return types.isEmpty() ? null : types[0];
     }
 
     private static Account createRelationship() {
@@ -53,6 +53,12 @@ private class DocumentUploadControllerTest {
         return [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
     }
 
+    private static void setValidForDays(Integer days) {
+        DocumentChecklistItem dci = [SELECT Id FROM DocumentChecklistItem LIMIT 1];
+        dci.put('BKU_Valid_For_Days__c', days);
+        update dci;
+    }
+
     private static DocumentChecklistItem getDci() {
         return [
             SELECT Id, Status, Files__c, BKU_Latest_Current_Until__c, ValidationDateTime
@@ -62,14 +68,18 @@ private class DocumentUploadControllerTest {
 
     @IsTest
     static void getUploadContextReturnsPlaceholderDetails() {
-        DocumentUploadController.testValidForDays = 90;
+        setValidForDays(90);
         DocumentChecklistItem dci = getDci();
 
         Test.startTest();
         DocumentUploadController.UploadContext ctx = DocumentUploadController.getUploadContext(dci.Id);
         Test.stopTest();
 
-        Assert.areEqual('Test Bank Statement', ctx.documentName);
+        DocumentType existingType = getExistingDocumentType();
+        String expectedName = existingType != null
+            ? existingType.MasterLabel
+            : 'Test Bank Statement - Test Relationship';
+        Assert.areEqual(expectedName, ctx.documentName);
         Assert.areEqual('Test Relationship 111', ctx.parentName);
         Assert.areEqual('Last 3 months of statements, all pages.', ctx.instruction);
         Assert.areEqual(90, ctx.validForDays);
@@ -79,7 +89,7 @@ private class DocumentUploadControllerTest {
 
     @IsTest
     static void multipleFilesInOneUploadBecomeVersions() {
-        DocumentUploadController.testValidForDays = 90;
+        setValidForDays(90);
         DocumentChecklistItem dci = getDci();
         Id docA = createFile('jul_statement.pdf');
         Id docB = createFile('aug_statement.png');
@@ -121,7 +131,7 @@ private class DocumentUploadControllerTest {
 
     @IsTest
     static void secondUploadAddsVersionToExistingDocument() {
-        DocumentUploadController.testValidForDays = 30;
+        setValidForDays(30);
         DocumentChecklistItem dci = getDci();
         Id first = createFile('first.pdf');
         DocumentUploadController.finalizeUpload(dci.Id, new List<Id>{ first }, Date.today());
@@ -140,7 +150,7 @@ private class DocumentUploadControllerTest {
 
     @IsTest
     static void additionalFileOverVersionLimitFails() {
-        DocumentUploadController.testValidForDays = 30;
+        setValidForDays(30);
         DocumentUploadController.maxVersionCopySize = 1;
         DocumentChecklistItem dci = getDci();
         Id first = createFile('first.pdf');
@@ -159,7 +169,7 @@ private class DocumentUploadControllerTest {
 
     @IsTest
     static void finalizeUploadRejectsUnsupportedFile() {
-        DocumentUploadController.testValidForDays = 90;
+        setValidForDays(90);
         DocumentChecklistItem dci = getDci();
         Id goodDoc = createFile('statement.pdf');
         Id badDoc = createFile('virus.exe');
@@ -227,7 +237,7 @@ private class DocumentUploadControllerTest {
 
     @IsTest
     static void discardFilesDeletesUnlinkedOnly() {
-        DocumentUploadController.testValidForDays = 30;
+        setValidForDays(30);
         DocumentChecklistItem dci = getDci();
         Id linkedDoc = createFile('keep.pdf');
         Id tempDoc = createFile('remove.pdf');
@@ -244,7 +254,7 @@ private class DocumentUploadControllerTest {
     @IsTest
     static void currentUntilIsDocumentDatePlusValidForDays() {
         // Example from the story: 1 June 2026 + 90 days = 30 August 2026.
-        DocumentUploadController.testValidForDays = 90;
+        setValidForDays(90);
         DocumentChecklistItem dci = getDci();
         Id doc = createFile('june_statement.pdf');
 
@@ -261,13 +271,16 @@ private class DocumentUploadControllerTest {
     }
 
     @IsTest
-    static void normalizeMatchesMatrixNames() {
-        Assert.areEqual(
-            DocumentUploadController.normalize('ACH_Authorization_Voided_Check'),
-            DocumentUploadController.normalize('ACH Authorization-Voided Check')
-        );
-        Assert.isNull(DocumentUploadController.normalize(null));
-        Assert.isNull(DocumentUploadController.getValidForDays('Not_In_Matrix_111', 'Not In Matrix 111'));
+    static void validForDaysIsReadFromPlaceholderField() {
+        DocumentChecklistItem withValue = new DocumentChecklistItem();
+        withValue.put('BKU_Valid_For_Days__c', 180);
+        DocumentChecklistItem withoutValue = new DocumentChecklistItem();
+
+        Test.startTest();
+        Assert.areEqual(180, DocumentUploadController.getValidForDays(withValue));
+        Assert.isNull(DocumentUploadController.getValidForDays(withoutValue));
+        Assert.isNull(DocumentUploadController.getValidForDays((DocumentChecklistItem) null));
+        Test.stopTest();
     }
 
     @IsTest
@@ -276,8 +289,6 @@ private class DocumentUploadControllerTest {
         Assert.areEqual('Current', DocumentUploadController.getFileStatus(null));
         Assert.areEqual('Current', DocumentUploadController.getFileStatus(Date.today()));
         Assert.areEqual('Expired', DocumentUploadController.getFileStatus(Date.today().addDays(-1)));
-        Assert.isNull(DocumentUploadController.getValidForDays('Type_Not_In_Matrix_111'));
-        Assert.isNull(DocumentUploadController.getValidForDays(null));
         Assert.areEqual(0, DocumentUploadController.getFileDetails(new List<Id>()).size());
         DocumentUploadController.discardFiles(new List<Id>());
 
