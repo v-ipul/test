@@ -89,3 +89,7 @@ After that, the validation should pass with coverage above 75%. Thanks!"
 
 BKU Valid For Days
 API name: BKU_Valid_For_Days__c
+
+
+
+Hi Juan, thanks for trying. I think the cause is on our side: the tests run as the deployment user, and the new field BKU_Valid_For_Days__c and its access are deployed in the same package, so the tests couldn't see the field yet. I've updated DocumentUploadController and DocumentUploadControllerTest so they no longer depend on the deployment user's field access. Record sharing is still enforced. Both pass in DEVWB with [X]% coverage. Could you please pick up the latest versions and try the deployment again? That should avoid needing a change set or a Copado case.
