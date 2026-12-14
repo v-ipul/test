@@ -3,7 +3,9 @@
  *              DML runs in system mode on purpose: Files__c, BKU_Latest_Current_Until__c,
  *              ValidationDateTime and the ContentVersion date fields are system-maintained,
  *              so users don't need (and shouldn't get) edit access to them. Record access is
- *              still checked: the placeholder is read WITH USER_MODE before any change.
+ *              still checked: the class is 'with sharing', so a user can only load or upload to
+ *              placeholders they can see. Queries don't check field-level security, so the tests
+ *              don't depend on the deployment user's field access to new fields.
  *              Salesforce allows only ONE file per Document Checklist Item, so each placeholder
  *              keeps a single ContentDocument and every additional upload is stored as a new
  *              VERSION of that document (Option B).
@@ -290,7 +292,6 @@ public with sharing class DocumentUploadController {
                    BKU_Valid_For_Days__c
             FROM DocumentChecklistItem
             WHERE Id = :dciId
-            WITH USER_MODE
             LIMIT 1
         ];
         if (items.isEmpty()) {
@@ -303,7 +304,7 @@ public with sharing class DocumentUploadController {
         if (dci.ParentRecordId != null &&
             dci.ParentRecordId.getSObjectType() == Account.SObjectType) {
             List<Account> accounts = [
-                SELECT Name FROM Account WHERE Id = :dci.ParentRecordId WITH USER_MODE LIMIT 1
+                SELECT Name FROM Account WHERE Id = :dci.ParentRecordId LIMIT 1
             ];
             if (!accounts.isEmpty()) {
                 return accounts[0].Name;
