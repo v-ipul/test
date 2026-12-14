@@ -1,5 +1,7 @@
 /**
  * @description Tests for DocumentUploadController (SFWB-111).
+ *              Test data DML runs 'as system' so the tests don't depend on the deployment
+ *              user's field-level access to new fields (e.g. BKU_Valid_For_Days__c).
  *              NOTE: createRelationship() must satisfy the org's Relationship validation rules.
  *              If inserts fail, copy the Account setup from DisplayDocumentChecklistItemsCtrlTest.
  */
@@ -9,7 +11,7 @@ private class DocumentUploadControllerTest {
     @TestSetup
     static void setupData() {
         Account rel = createRelationship();
-        insert rel;
+        insert as system rel;
 
         DocumentChecklistItem dci = new DocumentChecklistItem(
             Name = 'Test Bank Statement - Test Relationship',
@@ -23,7 +25,7 @@ private class DocumentUploadControllerTest {
             dci.DocumentTypeId = existingType.Id;
         }
         dci.put('Files__c', 0);
-        insert dci;
+        insert as system dci;
     }
 
     private static DocumentType getExistingDocumentType() {
@@ -53,14 +55,14 @@ private class DocumentUploadControllerTest {
             PathOnClient = fileName,
             VersionData = Blob.valueOf('test file content')
         );
-        insert cv;
+        insert as system cv;
         return [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
     }
 
     private static void setValidForDays(Integer days) {
         DocumentChecklistItem dci = [SELECT Id FROM DocumentChecklistItem LIMIT 1];
         dci.put('BKU_Valid_For_Days__c', days);
-        update dci;
+        update as system dci;
     }
 
     private static DocumentChecklistItem getDci() {
