@@ -98,3 +98,17 @@ Hi Juan, thanks for trying. I think the cause is on our side: the tests run as t
 
 
 Same here. I didn't use or enable that permission during my development either, and nothing in SFWB-111 depends on it. I agree we should exclude it from the profile deployment.
+
+-------------
+
+Hi Juan,
+
+A quick update on SFWB-96 (Document Checklist Items related list on the OnePATHE Opportunity pages), which is going to production:
+
+What happened: yesterday my SFWB-96 deployment caused an issue for Pratik in INT, so he updated his part directly in INT.
+My metadata: SFWB-96 updates 3 Lightning record pages for the OnePATHE Opportunity record types.
+What I found in INT: 2 of the 3 pages have my changes. "Loan - OnePATHE (Pay-Down, Pay-Off or Advance)" didn't, so I've updated that page directly in INT. Everything else for SFWB-96 is in place.
+
+For the production deployment: could you please retrieve the latest version of these 3 pages from INT into the branch, so production gets both Pratik's changes and mine, and his fix isn't overwritten? Please also add the 'Loan - OnePATHE (Pay-Down, Pay-Off or Advance)' page as a manual-check item, so we confirm the Document Checklist Items list is on it after deployment.
+
+Thanks!
