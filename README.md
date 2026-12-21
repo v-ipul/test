@@ -2,3 +2,7 @@ Hi Ben, thanks for following up! My Public name looks fine, so I don't need to c
 
 
 That makes total sense—thanks for looking into it, Ben! I'll wait to hear back from you on the next steps.
+
+
+IF(ISBLANK(BKU_Latest_Current_Until__c), "",
+   IF(TODAY() <= BKU_Latest_Current_Until__c, "Current", "Expired"))
