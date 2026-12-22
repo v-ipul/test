@@ -20,3 +20,10 @@ AND(
         )
     )
 )
+
+
+
+
+SELECT Parent.Name, Field, PermissionsRead, PermissionsEdit
+FROM FieldPermissions
+WHERE Field IN ('ContentVersion.BKU_Latest_Current_Until__c', 'ContentVersion.BKU_Status__c')
