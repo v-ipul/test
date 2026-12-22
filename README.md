@@ -6,3 +6,8 @@ That makes total sense—thanks for looking into it, Ben! I'll wait to hear back
 
 IF(ISBLANK(BKU_Latest_Current_Until__c), "",
    IF(TODAY() <= BKU_Latest_Current_Until__c, "Current", "Expired"))
+
+
+   SELECT Parent.Name, Field, PermissionsRead, PermissionsEdit
+FROM FieldPermissions
+WHERE SobjectType = 'ContentVersion' AND Field LIKE 'ContentVersion.BKU_%'
