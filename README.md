@@ -12,8 +12,8 @@ IF(ISBLANK(BKU_Latest_Current_Until__c), "",
 FROM FieldPermissions
 WHERE SobjectType = 'ContentVersion' AND Field LIKE 'ContentVersion.BKU_%'
 
-<fieldPermissions>
+//<fieldPermissions>
     <editable>true</editable>
     <field>ContentVersion.BKU_Error_Message__c</field>
     <readable>true</readable>
-</fieldPermissions>
+</fieldPermissions>//
