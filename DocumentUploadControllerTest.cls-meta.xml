@@ -21,3 +21,23 @@ get showAddPlaceholder() {
 <template if:true={showAddPlaceholder}>
     <lightning-button label="Add Placeholder" icon-name="utility:add" variant="brand" onclick={handleAddPlaceholder}></lightning-button>
 </template>
+
+------------------------
+
+
+
+
+/**
+ * @description SFWB-109/118: parents that can own document placeholders from this component.
+ */
+private static Boolean isSupportedParent(Id recordId) {
+    return recordId != null &&
+        (recordId.getSObjectType() == Account.SObjectType ||
+         recordId.getSObjectType() == BKU_Loan_Inquiry__c.SObjectType);
+}
+
+
+
+if (!isSupportedParent(recordId)) {
+    throw new AuraHandledException('A Relationship or Loan Inquiry record is required.');
+}
