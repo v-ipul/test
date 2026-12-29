@@ -41,3 +41,12 @@ get placeholderModalSubtitle() {
 In the HTML, replace the hard-coded subtitle text with {placeholderModalSubtitle}.
 
 Label: the Loan Inquiry story calls the field Description, but the current modal says Instruction. Confirm with Mariela whether Relationship should change too, or only Loan Inquiry.
+
+
+
+<th>
+    <button class="sort-button" data-field="currentUntil" onclick={handleSort}>
+        Current Until
+        <lightning-icon icon-name={currentUntilSortIcon} size="xx-small"></lightning-icon>
+    </button>
+</th>
