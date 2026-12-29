@@ -6,3 +6,20 @@
     System.runAs(createCpoTestUser()) {
         items = DisplayDocumentChecklistItemsController.getDocumentChecklistItems(loanInquiryId);
     }
+
+
+
+
+     DisplayDocumentChecklistItemsController.providerOverride = null;
+try {
+    List<DisplayDocumentChecklistItemsController.DocumentTypeWrapper> results =
+        DisplayDocumentChecklistItemsController.getActiveDocumentTypes(
+            relationship.Id,
+            'Articles'
+        );
+    System.assertEquals(0, results.size(),
+        'No org Document Type should match the synthetic test name.');
+} catch (AuraHandledException e) {
+    // Running user may not have Document Type access in some orgs
+    System.assertNotEquals(null, e.getMessage());
+}
