@@ -1,25 +1,39 @@
- // replace:
-    // List<DisplayDocumentChecklistItemsController.DocumentChecklistWrapper> items =
-    //     DisplayDocumentChecklistItemsController.getDocumentChecklistItems(loanInquiryId);
+// Scenario: the production DocumentType query filters types using loaded settings.
+// The running user may lack Document Type access in some orgs, so a handled error is also accepted.
+@IsTest
+static void queriesDocumentTypesWithoutTestInjection() {
+    Account relationship = getTestRelationship(
+        'Checklist Controller Relationship'
+    );
+    configureTestDocumentTypeSettings();
 
-    List<DisplayDocumentChecklistItemsController.DocumentChecklistWrapper> items;
-    System.runAs(createCpoTestUser()) {
-        items = DisplayDocumentChecklistItemsController.getDocumentChecklistItems(loanInquiryId);
-    }
+    // First call loads and caches the injected settings.
+    DisplayDocumentChecklistItemsController.getActiveDocumentTypes(
+        relationship.Id,
+        'Articles'
+    );
 
+    // Second call uses the production DocumentType query with the cached settings.
+    DisplayDocumentChecklistItemsController.providerOverride = null;
 
-
-
-     DisplayDocumentChecklistItemsController.providerOverride = null;
-try {
-    List<DisplayDocumentChecklistItemsController.DocumentTypeWrapper> results =
-        DisplayDocumentChecklistItemsController.getActiveDocumentTypes(
-            relationship.Id,
-            'Articles'
+    Test.startTest();
+    try {
+        List<DisplayDocumentChecklistItemsController.DocumentTypeWrapper> results =
+            DisplayDocumentChecklistItemsController.getActiveDocumentTypes(
+                relationship.Id,
+                'Articles'
+            );
+        System.assertEquals(
+            0,
+            results.size(),
+            'No org Document Type should match the synthetic test name.'
         );
-    System.assertEquals(0, results.size(),
-        'No org Document Type should match the synthetic test name.');
-} catch (AuraHandledException e) {
-    // Running user may not have Document Type access in some orgs
-    System.assertNotEquals(null, e.getMessage());
+    } catch (AuraHandledException e) {
+        System.assertNotEquals(
+            null,
+            e.getMessage(),
+            'A Document Type access failure should be surfaced as a handled error.'
+        );
+    }
+    Test.stopTest();
 }
