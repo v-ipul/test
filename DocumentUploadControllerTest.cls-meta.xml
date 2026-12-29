@@ -1,29 +1,99 @@
-2. JS: add the icon getter
+1. Header (optional): add the two stories under @story SFWB-137:
 
-Below get lastUpdatedSortIcon(), around line 309:
+apex
+* @story SFWB-109
+* @story SFWB-118
 
-js
-get currentUntilSortIcon() {
-    return this.getSortIcon('currentUntil');
+2. Helper: add it next to getTestRelationship:
+
+apex
+private static Id getTestLoanInquiryId() {
+    return [
+        SELECT Id
+        FROM BKU_Loan_Inquiry__c
+        WHERE Name = 'Checklist Controller Loan Inquiry'
+        WITH SYSTEM_MODE
+        LIMIT 1
+    ].Id;
 }
-3. JS: sort it as a date, like Last Updated
 
-In normalizeSortValue, around line 271, change:
+3. New tests: add them after allowsDifferentDocumentTypesForSameRelationship:
 
-js
-if (this.sortedBy === 'lastUpdated') {
+apex
+// Scenario (SFWB-118): Loan Inquiry search returns configured active Document Types.
+@IsTest
+static void searchesDocumentTypesForLoanInquiry() {
+    Id loanInquiryId = getTestLoanInquiryId();
+    configureTestDocumentTypeSettings();
 
-to:
+    Test.startTest();
+    List<DisplayDocumentChecklistItemsController.DocumentTypeWrapper> results =
+        DisplayDocumentChecklistItemsController.getActiveDocumentTypes(
+            loanInquiryId,
+            'Articles'
+        );
+    Test.stopTest();
 
-js
-if (this.sortedBy === 'lastUpdated' || this.sortedBy === 'currentUntil') {
+    System.assertEquals(1, results.size(),
+        'Loan Inquiry should return the configured Document Type.');
+    System.assertEquals(DOCUMENT_CATEGORY_NAME, results[0].category);
+}
 
-In compareSortValues, around line 238, change:
+// Scenario (SFWB-118): a placeholder is created on the Loan Inquiry and repeats are detected.
+@IsTest
+static void createsPlaceholderForLoanInquiryAndDetectsDuplicate() {
+    Id loanInquiryId = getTestLoanInquiryId();
+    TestDocumentMetadataProvider provider = configureTestDocumentTypeSettings();
+    Id documentTypeId = provider.documentTypes[0].Id;
 
-js
-} else if (this.sortedBy === 'lastUpdated') {
+    Test.startTest();
+    DisplayDocumentChecklistItemsController.PlaceholderResult created =
+        DisplayDocumentChecklistItemsController.createDocumentPlaceholder(
+            loanInquiryId,
+            documentTypeId,
+            'Required',
+            'Loan Inquiry description'
+        );
+    DisplayDocumentChecklistItemsController.PlaceholderResult duplicate =
+        DisplayDocumentChecklistItemsController.createDocumentPlaceholder(
+            loanInquiryId,
+            documentTypeId,
+            'Optional',
+            null
+        );
+    List<DisplayDocumentChecklistItemsController.DocumentChecklistWrapper> items =
+        DisplayDocumentChecklistItemsController.getDocumentChecklistItems(loanInquiryId);
+    Test.stopTest();
 
-to:
+    System.assertEquals(false, created.duplicate);
+    System.assertEquals(true, duplicate.duplicate);
+    System.assertEquals(created.id, duplicate.id);
 
-js
-} else if (this.sortedBy === 'lastUpdated' || this.sortedBy === 'currentUntil') {
+    BKU_Document_Placeholder__c createdItem = [
+        SELECT BKU_Loan_Inquiry__c, BKU_Relationship__c, BKU_Requirement__c,
+            BKU_File_Count__c, BKU_Status__c, BKU_Unique_Key__c
+        FROM BKU_Document_Placeholder__c
+        WHERE Id = :created.id
+        WITH SYSTEM_MODE
+    ];
+    System.assertEquals(loanInquiryId, createdItem.BKU_Loan_Inquiry__c,
+        'Placeholder should be linked to the Loan Inquiry.');
+    System.assertEquals(null, createdItem.BKU_Relationship__c,
+        'Loan Inquiry placeholder should not be linked to a Relationship.');
+    System.assertEquals('Required', createdItem.BKU_Requirement__c);
+    System.assertEquals(Decimal.valueOf('0'), createdItem.BKU_File_Count__c);
+    System.assertEquals('New', createdItem.BKU_Status__c);
+    System.assertEquals(
+        loanInquiryId + ':' + documentTypeId,
+        createdItem.BKU_Unique_Key__c
+    );
+
+    Boolean found = false;
+    for (DisplayDocumentChecklistItemsController.DocumentChecklistWrapper item : items) {
+        if (item.id == created.id) {
+            found = true;
+            break;
+        }
+    }
+    System.assert(found, 'New placeholder should appear in the Loan Inquiry Documents list.');
+}
