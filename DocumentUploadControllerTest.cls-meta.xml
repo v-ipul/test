@@ -1,52 +1,29 @@
-2. AC2: Applies To shows the Loan Inquiry name (JS + HTML)
-Today it binds relationshipName, which is filled only for Account, so it's blank on Loan Inquiry. Add this to the JS:
+2. JS: add the icon getter
+
+Below get lastUpdatedSortIcon(), around line 309:
 
 js
-import { getRecord, getFieldValue } from 'lightning/uiRecordApi';
-import LI_NAME from '@salesforce/schema/BKU_Loan_Inquiry__c.Name';
-
-get loanInquiryRecordId() {
-    return this.isLoanInquiry ? this.recordId : undefined;
+get currentUntilSortIcon() {
+    return this.getSortIcon('currentUntil');
 }
+3. JS: sort it as a date, like Last Updated
 
-@wire(getRecord, { recordId: '$loanInquiryRecordId', fields: [LI_NAME] })
-loanInquiryRecord;
-
-// AC2 (SFWB-118): Applies To shows the current parent's name
-get appliesToName() {
-    if (this.isLoanInquiry) {
-        return this.loanInquiryRecord?.data
-            ? getFieldValue(this.loanInquiryRecord.data, LI_NAME)
-            : '';
-    }
-    return this.relationshipName;
-}
-
-In the HTML, on the Applies To input, change value={relationshipName} to value={appliesToName}.
-
-3. AC9: exact duplicate message (JS line 566)
-The AC wants "…on this Loan Inquiry record." Use this instead of the "this record" wording I suggested earlier:
+In normalizeSortValue, around line 271, change:
 
 js
-message: `A placeholder for this Document already exists on this ${this.isLoanInquiry ? 'Loan Inquiry record' : 'Relationship'}. {0}`,
+if (this.sortedBy === 'lastUpdated') {
 
-4. Modal text (JS + HTML)
+to:
 
-Subtitle getter:
 js
-get placeholderModalSubtitle() {
-    return `Create a document placeholder for this ${this.isLoanInquiry ? 'Loan Inquiry' : 'Relationship'}. The placeholder will appear in the Documents list once saved.`;
-}
+if (this.sortedBy === 'lastUpdated' || this.sortedBy === 'currentUntil') {
 
-In the HTML, replace the hard-coded subtitle text with {placeholderModalSubtitle}.
+In compareSortValues, around line 238, change:
 
-Label: the Loan Inquiry story calls the field Description, but the current modal says Instruction. Confirm with Mariela whether Relationship should change too, or only Loan Inquiry.
+js
+} else if (this.sortedBy === 'lastUpdated') {
 
+to:
 
-
-<th>
-    <button class="sort-button" data-field="currentUntil" onclick={handleSort}>
-        Current Until
-        <lightning-icon icon-name={currentUntilSortIcon} size="xx-small"></lightning-icon>
-    </button>
-</th>
+js
+} else if (this.sortedBy === 'lastUpdated' || this.sortedBy === 'currentUntil') {
