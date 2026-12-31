@@ -1,10 +1,13 @@
-Manual Step: SFWB-136, permission set BKU_SF_Mulesoft_Sharepoint (INT, after deployment)
+Hi Kavita, sure. You can validate it in two places:
 
-Setup → Permission Sets → BKU_SF_Mulesoft_Sharepoint → Object Settings → Deal Documents (BKU_Deal_Document__c) → Edit.
-Object permissions: set to match DEVWB (Read / Create / Edit / View All Fields).
-Field permissions: set the following fields to match DEVWB:
-Document Placeholder (BKU_Document_Placeholder__c): <Read / Edit>
-Unique Key (BKU_Unique_Key__c): <Read / Edit>
-Review Status: <Read / Edit>
-Status Reason: <Read / Edit>
-Save.
+1. Configuration (Setup)
+Setup → Object Manager → Content Version → Page Layouts → Content Version Layout. The new fields (Document Date, Expiration Date, Latest Current Until and the sync fields) are marked read-only, with the lock icon.
+
+2. As an RM user (functional check)
+
+Log in as an RM test user, for example Paul.
+Open a file → View File Details (the Content Version detail page).
+The fields are visible.
+Click Edit. The fields are greyed out and can't be changed.
+
+That covers "users can view but not edit them." Only the MuleSoft integration user updates these fields, through the API.
